@@ -4,6 +4,9 @@ import type { StudentSnapshotBundle } from "@/lib/types/workspace";
 
 interface MyPlanPanelProps {
   persona: StudentSnapshotBundle;
+  isRefreshing?: boolean;
+  refreshError?: string | null;
+  onRefreshPlan?: () => void;
 }
 
 const PRIORITY_STYLE: Record<string, string> = {
@@ -24,7 +27,12 @@ function formatDateDisplay(iso: string): string {
   }).format(parsed);
 }
 
-export function MyPlanPanel({ persona }: MyPlanPanelProps) {
+export function MyPlanPanel({
+  persona,
+  isRefreshing = false,
+  refreshError = null,
+  onRefreshPlan,
+}: MyPlanPanelProps) {
   const { studyPlan } = persona;
 
   const refDate = new Date(studyPlan.referenceTimestamp);
@@ -75,8 +83,24 @@ export function MyPlanPanel({ persona }: MyPlanPanelProps) {
           <span className="rounded-full bg-slate-100 px-2 py-0.5 font-medium text-slate-700">
             {studyPlan.upcomingTasks.length} upcoming
           </span>
+          {onRefreshPlan && (
+            <button
+              type="button"
+              disabled={isRefreshing}
+              onClick={onRefreshPlan}
+              className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+            >
+              {isRefreshing ? "Syncing..." : "Refresh"}
+            </button>
+          )}
         </div>
       </div>
+
+      {refreshError && (
+        <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-900">
+          {refreshError}
+        </div>
+      )}
 
       {/* Upcoming Exams */}
       <div>

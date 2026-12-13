@@ -8,6 +8,8 @@ import type {
 interface StudentSnapshotPanelProps {
   persona: StudentSnapshotBundle;
   onOpenArtifact: (artifact: ArtifactRecord) => void;
+  verifyingArtifactId?: string | null;
+  artifactActionError?: string | null;
 }
 
 const MATERIAL_LABELS: Record<string, string> = {
@@ -28,6 +30,8 @@ const WEAKNESS_BADGE: Record<string, string> = {
 export function StudentSnapshotPanel({
   persona,
   onOpenArtifact,
+  verifyingArtifactId = null,
+  artifactActionError = null,
 }: StudentSnapshotPanelProps) {
   const { progress, weakTopics, artifacts, studyPlan } = persona;
   const nearestExam = studyPlan.upcomingExams[0];
@@ -326,40 +330,50 @@ export function StudentSnapshotPanel({
           </div>
         </div>
 
+        {artifactActionError && (
+          <div className="mt-2.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-900">
+            {artifactActionError}
+          </div>
+        )}
+
         {artifacts.artifacts.length === 0 ? (
           <p className="mt-2 text-xs text-slate-500">
             No saved Pluto, Kabir, or Lilic artifacts for this student yet.
           </p>
         ) : (
           <div className="mt-2.5 space-y-2">
-            {artifacts.artifacts.map((artifact) => (
-              <button
-                key={artifact.artifactId}
-                type="button"
-                onClick={() => onOpenArtifact(artifact)}
-                className="flex w-full items-start justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50/50 p-2.5 text-left transition-colors hover:border-indigo-300 hover:bg-indigo-50/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
-              >
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="rounded bg-white border border-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
-                      {artifact.agentType}
-                    </span>
-                    <span className="text-[10px] font-medium text-slate-500">
-                      {artifact.artifactType} · {artifact.subjectName}
-                    </span>
+            {artifacts.artifacts.map((artifact) => {
+              const isVerifying = verifyingArtifactId === artifact.artifactId;
+              return (
+                <button
+                  key={artifact.artifactId}
+                  type="button"
+                  disabled={Boolean(verifyingArtifactId)}
+                  onClick={() => onOpenArtifact(artifact)}
+                  className="flex w-full items-start justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50/50 p-2.5 text-left transition-colors hover:border-indigo-300 hover:bg-indigo-50/40 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                        {artifact.agentType}
+                      </span>
+                      <span className="text-[10px] font-medium text-slate-500">
+                        {artifact.artifactType} · {artifact.subjectName}
+                      </span>
+                    </div>
+                    <div className="mt-1 truncate text-xs font-semibold text-slate-900">
+                      {artifact.title}
+                    </div>
+                    <div className="mt-0.5 line-clamp-1 text-[11px] text-slate-600">
+                      {artifact.description}
+                    </div>
                   </div>
-                  <div className="mt-1 truncate text-xs font-semibold text-slate-900">
-                    {artifact.title}
-                  </div>
-                  <div className="mt-0.5 line-clamp-1 text-[11px] text-slate-600">
-                    {artifact.description}
-                  </div>
-                </div>
-                <span className="shrink-0 text-[11px] font-medium text-indigo-600">
-                  Open
-                </span>
-              </button>
-            ))}
+                  <span className="shrink-0 text-[11px] font-medium text-indigo-600">
+                    {isVerifying ? "Checking..." : "Open"}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         )}
       </section>

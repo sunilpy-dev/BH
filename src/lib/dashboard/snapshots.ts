@@ -7,6 +7,7 @@ import {
   get_study_plan,
   get_weak_topics,
 } from "@/lib/tools";
+import { findStudentById } from "@/lib/tools/shared";
 import type { StudentSnapshotBundle } from "@/lib/types/workspace";
 
 export interface LoadedWorkspaceSnapshots {
@@ -19,10 +20,72 @@ export interface FailedWorkspaceSnapshots {
   errorMessage: string;
 }
 
+export type SingleSnapshotLoadResult =
+  | { ok: true; snapshot: StudentSnapshotBundle }
+  | {
+      ok: false;
+      code: "NOT_FOUND" | "INTERNAL_ERROR";
+      errorMessage: string;
+    };
+
 const PERSONA_ORDER = ["rohan", "priya", "arjun"] as const;
 
 /**
- * Loads live seeded persona snapshots from MongoDB on the server using the validated Phase 2 tools.
+ * Loads a single student's live MongoDB snapshot using the validated Phase 2 tools.
+ * Safe to call from both API route handlers and Node integration tests.
+ */
+export async function loadPersonaSnapshotById(
+  studentId: string
+): Promise<SingleSnapshotLoadResult> {
+  try {
+    const db = await getDb();
+    const student = await findStudentById(db, studentId);
+    if (!student) {
+      return {
+        ok: false,
+        code: "NOT_FOUND",
+        errorMessage: `Student "${studentId}" was not found.`,
+      };
+    }
+
+    const [progressRes, weakRes, artifactsRes, planRes] = await Promise.all([
+      get_student_progress({ studentId: student.studentId }),
+      get_weak_topics({ studentId: student.studentId }),
+      get_agent_artifacts({ studentId: student.studentId }),
+      get_study_plan({ studentId: student.studentId, range: "week" }),
+    ]);
+
+    if (!progressRes.ok || !weakRes.ok || !artifactsRes.ok || !planRes.ok) {
+      return {
+        ok: false,
+        code: "INTERNAL_ERROR",
+        errorMessage: `Failed to load complete snapshot data for persona "${student.studentId}".`,
+      };
+    }
+
+    return {
+      ok: true,
+      snapshot: {
+        studentId: student.studentId,
+        progress: progressRes.data,
+        weakTopics: weakRes.data,
+        artifacts: artifactsRes.data,
+        studyPlan: planRes.data,
+        loadedAtIso: new Date().toISOString(),
+      },
+    };
+  } catch {
+    return {
+      ok: false,
+      code: "INTERNAL_ERROR",
+      errorMessage:
+        "Unable to connect to local MongoDB (`mongodb://127.0.0.1:27017/bhai`). Ensure the MongoDB service is running.",
+    };
+  }
+}
+
+/**
+ * Loads all seeded persona snapshots from MongoDB on the server for SSR workspace hydration.
  */
 export async function loadAllPersonaSnapshots(): Promise<
   LoadedWorkspaceSnapshots | FailedWorkspaceSnapshots
@@ -58,37 +121,16 @@ export async function loadAllPersonaSnapshots(): Promise<
       return a.name.localeCompare(b.name);
     });
 
-    const loadedAtIso = new Date().toISOString();
     const bundles: StudentSnapshotBundle[] = [];
-
     for (const student of parsedStudents) {
-      const [progressRes, weakRes, artifactsRes, planRes] = await Promise.all([
-        get_student_progress({ studentId: student.studentId }),
-        get_weak_topics({ studentId: student.studentId }),
-        get_agent_artifacts({ studentId: student.studentId }),
-        get_study_plan({ studentId: student.studentId, range: "week" }),
-      ]);
-
-      if (
-        !progressRes.ok ||
-        !weakRes.ok ||
-        !artifactsRes.ok ||
-        !planRes.ok
-      ) {
+      const result = await loadPersonaSnapshotById(student.studentId);
+      if (!result.ok) {
         return {
           ok: false,
-          errorMessage: `Failed to load complete snapshot data for persona "${student.studentId}".`,
+          errorMessage: result.errorMessage,
         };
       }
-
-      bundles.push({
-        studentId: student.studentId,
-        progress: progressRes.data,
-        weakTopics: weakRes.data,
-        artifacts: artifactsRes.data,
-        studyPlan: planRes.data,
-        loadedAtIso,
-      });
+      bundles.push(result.snapshot);
     }
 
     return { ok: true, personas: bundles };

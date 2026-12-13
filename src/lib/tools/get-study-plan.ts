@@ -129,7 +129,7 @@ function toPlanTaskItem(task: StudyTask, isOverdue: boolean) {
     title: task.title,
     description: task.description,
     scheduledDate: task.scheduledDate.toISOString(),
-    startTime: task.startTime,
+    ...(task.startTime ? { startTime: task.startTime } : {}),
     durationMinutes: task.durationMinutes,
     status: task.status,
     isOverdue,

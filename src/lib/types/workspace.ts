@@ -36,6 +36,7 @@ export interface UiSpecialistHandoff {
   status: "started" | "completed" | "error";
   verificationRequired?: boolean;
   summary?: string;
+  latencyMs?: number;
 }
 
 export interface UiTraceView {
@@ -69,6 +70,8 @@ export interface UiTraceView {
   costStatus?: "REPORTED" | "UNAVAILABLE";
   fallbackTriggered: boolean | null;
   status?: "success" | "error";
+  errorSummary?: string;
+  persisted?: boolean;
   isPreviewPlaceholder?: boolean;
   previewNote?: string;
   createdAt?: string;
@@ -79,22 +82,37 @@ export type UiActionCardPayload =
   | {
       actionType: "SCHEDULE_REVISION";
       mutated: false;
-      previewOnly: true;
+      previewOnly?: boolean;
       subjectId: string;
       subjectName: string;
       title: string;
       description: string;
       scheduledDateLabel: string;
+      scheduledDate?: string;
+      startTime?: string;
       durationMinutes: number;
       priority: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
+      idempotencyKey?: string;
     };
+
+export interface UiModelStatus {
+  phase: "primary" | "fallback";
+  modelId: string;
+  fallbackTriggered: boolean;
+  message: string;
+}
 
 export interface UiChatMessage {
   id: string;
+  studentId?: string;
   role: "user" | "assistant";
   content: string;
   timestampIso: string;
+  isStreaming?: boolean;
   isPreview?: boolean;
+  errorMessage?: string;
+  errorCode?: string;
+  modelStatus?: UiModelStatus;
   toolSteps?: UiToolStep[];
   handoffs?: UiSpecialistHandoff[];
   actionCards?: UiActionCardPayload[];

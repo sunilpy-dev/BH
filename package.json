@@ -10,7 +10,8 @@
     "db:check": "tsx src/lib/db/check-connection.ts",
     "db:seed": "tsx src/lib/seed/run-seed.ts",
     "test:tools": "tsx --test src/lib/tools/__tests__/tools.test.ts",
-    "test:agent": "tsx --test src/lib/agent/__tests__/orchestrator.test.ts"
+    "test:agent": "tsx --test src/lib/agent/__tests__/orchestrator.test.ts",
+    "test:integration": "tsx --test src/lib/chat/__tests__/integration.test.ts"
   },
   "dependencies": {
     "@ai-sdk/react": "^4.0.201",

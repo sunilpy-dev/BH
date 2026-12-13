@@ -22,7 +22,7 @@ const StudyTaskBaseSchema = z.object({
   title: nonEmptyString,
   description: nonEmptyString,
   scheduledDate: bsonDateSchema,
-  startTime: time24hSchema.optional(),
+  startTime: time24hSchema.nullish().transform((val) => val ?? undefined),
   durationMinutes: z.number().int().min(5).max(480),
   status: TaskStatusSchema,
   priority: TaskPrioritySchema,

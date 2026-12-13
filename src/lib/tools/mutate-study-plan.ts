@@ -268,7 +268,7 @@ function toTaskSummary(task: StudyTask) {
     title: task.title,
     description: task.description,
     scheduledDate: task.scheduledDate.toISOString(),
-    startTime: task.startTime,
+    ...(task.startTime ? { startTime: task.startTime } : {}),
     durationMinutes: task.durationMinutes,
     status: task.status,
     priority: task.priority,
@@ -331,7 +331,7 @@ export async function mutate_study_plan_or_recommend_action(
           title: action.title,
           scheduledDate,
           durationMinutes: action.durationMinutes,
-          startTime: action.startTime,
+          ...(action.startTime ? { startTime: action.startTime } : {}),
           idempotencyKey: action.idempotencyKey,
         });
 
@@ -344,7 +344,7 @@ export async function mutate_study_plan_or_recommend_action(
           title: action.title,
           description: action.description,
           scheduledDate,
-          startTime: action.startTime,
+          ...(action.startTime ? { startTime: action.startTime } : {}),
           durationMinutes: action.durationMinutes,
           status: "PENDING",
           priority: action.priority,

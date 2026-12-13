@@ -1,7 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ActionCardList } from "@/components/actions/ActionCardList";
+import {
+  ActionCardList,
+  type ActionFeedbackState,
+} from "@/components/actions/ActionCardList";
 import { SpecialistHandoffBadge } from "@/components/agents/SpecialistHandoffBadge";
 import { StarterPrompts } from "@/components/chat/StarterPrompts";
 import { ToolProgressPills } from "@/components/chat/ToolProgressPills";
@@ -15,10 +18,12 @@ import type {
 interface ChatPanelProps {
   persona: StudentSnapshotBundle;
   messages: UiChatMessage[];
-  isGenerating: boolean;
+  isStreaming: boolean;
   selectedSubjectId: string;
   onSelectSubject: (subjectId: string) => void;
   onSendMessage: (text: string) => void;
+  onCancelStream: () => void;
+  onRetryPrompt?: (promptText: string) => void;
   onClearConversation: () => void;
   onOpenTrace: (trace: UiTraceView) => void;
   onTriggerAction: (
@@ -26,7 +31,8 @@ interface ChatPanelProps {
     card: UiActionCardPayload,
     cardIndex: number
   ) => void;
-  actionFeedbackByKey: Record<string, string>;
+  actionFeedbackByKey: Record<string, ActionFeedbackState | undefined>;
+  pendingActionKey: string | null;
 }
 
 function formatMessageTime(iso: string): string {
@@ -43,14 +49,17 @@ function formatMessageTime(iso: string): string {
 export function ChatPanel({
   persona,
   messages,
-  isGenerating,
+  isStreaming,
   selectedSubjectId,
   onSelectSubject,
   onSendMessage,
+  onCancelStream,
+  onRetryPrompt,
   onClearConversation,
   onOpenTrace,
   onTriggerAction,
   actionFeedbackByKey,
+  pendingActionKey,
 }: ChatPanelProps) {
   const [draft, setDraft] = useState("");
   const [showCompactPrompts, setShowCompactPrompts] = useState(false);
@@ -60,11 +69,11 @@ export function ChatPanel({
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length, isGenerating]);
+  }, [messages.length, isStreaming]);
 
   const handleSubmit = () => {
     const trimmed = draft.trim();
-    if (!trimmed || isGenerating) {
+    if (!trimmed || isStreaming) {
       return;
     }
     ignoreNextNewlineRef.current = true;
@@ -140,8 +149,15 @@ export function ChatPanel({
               <h2 className="text-sm font-semibold text-slate-900">
                 Bhai — Study Orchestrator
               </h2>
-              <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
-                Phase 4 UI Preview
+              <span
+                className={[
+                  "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold",
+                  isStreaming
+                    ? "border-indigo-200 bg-indigo-50 text-indigo-800"
+                    : "border-emerald-200 bg-emerald-50 text-emerald-800",
+                ].join(" ")}
+              >
+                {isStreaming ? "Streaming..." : "API Connected"}
               </span>
             </div>
             <p className="text-xs text-slate-500">
@@ -160,15 +176,17 @@ export function ChatPanel({
             <>
               <button
                 type="button"
+                disabled={isStreaming}
                 onClick={() => setShowCompactPrompts((prev) => !prev)}
-                className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
               >
                 {showCompactPrompts ? "Hide Prompts" : "6 Prompts"}
               </button>
               <button
                 type="button"
+                disabled={isStreaming}
                 onClick={onClearConversation}
-                className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
               >
                 Reset Chat
               </button>
@@ -186,8 +204,10 @@ export function ChatPanel({
             selectedSubjectId={selectedSubjectId}
             onSelectSubject={onSelectSubject}
             onSelectPrompt={(promptText) => {
-              onSendMessage(promptText);
-              setShowCompactPrompts(false);
+              if (!isStreaming) {
+                onSendMessage(promptText);
+                setShowCompactPrompts(false);
+              }
             }}
             compact
           />
@@ -195,7 +215,7 @@ export function ChatPanel({
       )}
 
       {/* Message List / Empty State */}
-      <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
+      <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4">
         {messages.length === 0 ? (
           <div className="flex h-full flex-col justify-between gap-6 py-2">
             <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
@@ -206,13 +226,14 @@ export function ChatPanel({
                 Ask Bhai about your progress, weak modules, notes, or ATKT plan
               </h3>
               <p className="mt-1 text-xs leading-relaxed text-slate-600">
-                The dashboard on the right displays{" "}
+                Messages stream from{" "}
+                <code className="font-mono text-[11px]">POST /api/bhai</code>{" "}
+                using{" "}
                 <span className="font-medium text-slate-800">
                   {persona.progress.student.name}&apos;s
                 </span>{" "}
-                live MongoDB records. In Phase 4, chat replies run as local UI
-                previews grounded in those records without calling OpenRouter or
-                mutating the database. Live streaming connects in Phase 5.
+                server-verified MongoDB records, tool calls, specialist
+                handoffs, and persisted trace telemetry.
               </p>
             </div>
 
@@ -221,11 +242,15 @@ export function ChatPanel({
               subjects={subjectOptions}
               selectedSubjectId={selectedSubjectId}
               onSelectSubject={onSelectSubject}
-              onSelectPrompt={onSendMessage}
+              onSelectPrompt={(promptText) => {
+                if (!isStreaming) {
+                  onSendMessage(promptText);
+                }
+              }}
             />
           </div>
         ) : (
-          messages.map((message) => {
+          messages.map((message, messageIdx) => {
             if (message.role === "user") {
               return (
                 <div key={message.id} className="flex justify-end">
@@ -241,6 +266,30 @@ export function ChatPanel({
               );
             }
 
+            const previousUserMessage =
+              messageIdx > 0 && messages[messageIdx - 1]?.role === "user"
+                ? messages[messageIdx - 1].content
+                : undefined;
+
+            const canRetrySafely = Boolean(
+              onRetryPrompt &&
+                previousUserMessage &&
+                message.errorMessage &&
+                !isStreaming &&
+                (message.errorCode === "MODEL_NOT_CONFIGURED" ||
+                  message.errorCode === "CONFIGURATION_ERROR" ||
+                  message.errorCode === "NETWORK_ERROR" ||
+                  (!message.toolSteps?.length && !message.content))
+            );
+
+            let pendingCardIndex: number | null = null;
+            if (pendingActionKey?.startsWith(`${message.id}:`)) {
+              const rawIndex = Number(pendingActionKey.split(":")[1]);
+              if (Number.isInteger(rawIndex)) {
+                pendingCardIndex = rawIndex;
+              }
+            }
+
             return (
               <article key={message.id} className="flex justify-start">
                 <div className="w-full max-w-[95%] space-y-2.5 rounded-2xl rounded-bl-xs border border-slate-200 bg-slate-50/70 p-4">
@@ -249,9 +298,18 @@ export function ChatPanel({
                       <span className="text-xs font-semibold text-slate-900">
                         Bhai
                       </span>
-                      {message.isPreview && (
-                        <span className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
-                          UI Preview (Grounded Snapshot)
+                      {message.isStreaming && (
+                        <span className="inline-flex items-center gap-1 rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-800">
+                          <span
+                            className="h-1.5 w-1.5 rounded-full bg-indigo-600 animate-pulse"
+                            aria-hidden="true"
+                          />
+                          Streaming
+                        </span>
+                      )}
+                      {message.modelStatus?.fallbackTriggered && (
+                        <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-900">
+                          Fallback: {message.modelStatus.modelId}
                         </span>
                       )}
                       <span className="text-[10px] text-slate-500">
@@ -273,7 +331,7 @@ export function ChatPanel({
                   {message.toolSteps && message.toolSteps.length > 0 && (
                     <ToolProgressPills
                       steps={message.toolSteps}
-                      isPreview={message.isPreview}
+                      isPreview={false}
                     />
                   )}
 
@@ -283,26 +341,57 @@ export function ChatPanel({
                         <SpecialistHandoffBadge
                           key={handoff.handoffId}
                           handoff={handoff}
-                          isPreview={message.isPreview}
+                          isPreview={false}
                         />
                       ))}
                     </div>
                   )}
 
-                  <div className="whitespace-pre-wrap text-sm leading-relaxed text-slate-800">
-                    {message.content}
-                  </div>
+                  {message.content && (
+                    <div className="whitespace-pre-wrap text-sm leading-relaxed text-slate-800">
+                      {message.content}
+                    </div>
+                  )}
+
+                  {message.errorMessage && (
+                    <div
+                      role="alert"
+                      className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-900"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="font-semibold">
+                            {message.errorCode === "MODEL_NOT_CONFIGURED" ||
+                            message.errorCode === "CONFIGURATION_ERROR"
+                              ? "Model Provider Not Configured:"
+                              : "Request Error:"}
+                          </span>{" "}
+                          {message.errorMessage}
+                        </div>
+                        {canRetrySafely && previousUserMessage && (
+                          <button
+                            type="button"
+                            onClick={() => onRetryPrompt?.(previousUserMessage)}
+                            className="rounded border border-rose-300 bg-white px-2 py-0.5 text-[11px] font-medium text-rose-800 hover:bg-rose-100"
+                          >
+                            Retry
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
 
                   {message.actionCards && message.actionCards.length > 0 && (
                     <ActionCardList
                       cards={message.actionCards}
+                      pendingIndex={pendingCardIndex}
                       onTriggerAction={(card, idx) =>
                         onTriggerAction(message.id, card, idx)
                       }
                       actionFeedbackByIndex={Object.fromEntries(
                         message.actionCards.map((_, idx) => [
                           idx,
-                          actionFeedbackByKey[`${message.id}:${idx}`] ?? "",
+                          actionFeedbackByKey[`${message.id}:${idx}`],
                         ])
                       )}
                     />
@@ -313,15 +402,6 @@ export function ChatPanel({
           })
         )}
 
-        {isGenerating && (
-          <div className="flex items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5 text-xs text-indigo-900">
-            <span
-              className="h-2 w-2 rounded-full bg-indigo-600 animate-pulse"
-              aria-hidden="true"
-            />
-            <span>Bhai is inspecting {persona.progress.student.name}&apos;s workspace snapshot...</span>
-          </div>
-        )}
         <div ref={bottomRef} />
       </div>
 
@@ -344,18 +424,28 @@ export function ChatPanel({
               className="w-full resize-none rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none focus:ring-1 focus:ring-indigo-600"
             />
           </div>
-          <button
-            type="button"
-            disabled={!draft.trim() || isGenerating}
-            onClick={handleSubmit}
-            className="inline-flex h-10 shrink-0 items-center justify-center rounded-lg bg-indigo-600 px-4 text-sm font-medium text-white transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
-          >
-            Send
-          </button>
+          {isStreaming ? (
+            <button
+              type="button"
+              onClick={onCancelStream}
+              className="inline-flex h-10 shrink-0 items-center justify-center rounded-lg border border-rose-300 bg-rose-50 px-4 text-sm font-medium text-rose-800 transition-colors hover:bg-rose-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-600"
+            >
+              Stop
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={!draft.trim()}
+              onClick={handleSubmit}
+              className="inline-flex h-10 shrink-0 items-center justify-center rounded-lg bg-indigo-600 px-4 text-sm font-medium text-white transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+            >
+              Send
+            </button>
+          )}
         </div>
         <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
           <span>Enter to send · Shift+Enter for new line</span>
-          <span>Phase 4 presentation mode · Live LLM & DB writes wire in Phase 5</span>
+          <span>Live POST /api/bhai · Student ID verified server-side</span>
         </div>
       </footer>
     </section>

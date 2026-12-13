@@ -1,13 +1,20 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ActionFeedbackState } from "@/components/actions/ActionCardList";
 import { ChatPanel } from "@/components/chat/ChatPanel";
 import { ArtifactModal } from "@/components/dashboard/ArtifactModal";
 import { MyPlanPanel } from "@/components/dashboard/MyPlanPanel";
 import { StudentSnapshotPanel } from "@/components/dashboard/StudentSnapshotPanel";
 import { PersonaSwitcher } from "@/components/layout/PersonaSwitcher";
 import { TraceDrawer } from "@/components/trace/TraceDrawer";
-import { buildPhase4PreviewResponse } from "@/lib/chat/preview-responder";
+import {
+  applyBhaiStreamChunk,
+  executeActionCardRequest,
+  fetchStudentSnapshot,
+  streamBhaiChat,
+} from "@/lib/chat/bhai-client";
+import type { ActionPayloadUnion } from "@/lib/tools";
 import type {
   ArtifactRecord,
   StudentSnapshotBundle,
@@ -31,17 +38,41 @@ function getDefaultSubjectId(persona: StudentSnapshotBundle): string {
   );
 }
 
-export function BhaiWorkspace({ initialPersonas }: BhaiWorkspaceProps) {
-  const defaultPersona =
-    initialPersonas.find((item) => item.studentId === "rohan") ??
-    initialPersonas[0];
+function createConversationId(studentId: string): string {
+  return `conv-${studentId}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
-  const [activeStudentId, setActiveStudentId] = useState<string>(
-    defaultPersona?.studentId ?? ""
+export function BhaiWorkspace({ initialPersonas }: BhaiWorkspaceProps) {
+  const [personasById, setPersonasById] = useState<
+    Record<string, StudentSnapshotBundle>
+  >(() =>
+    Object.fromEntries(
+      initialPersonas.map((persona) => [persona.studentId, persona])
+    )
   );
+  const personaOrder = useMemo(
+    () => initialPersonas.map((item) => item.studentId),
+    [initialPersonas]
+  );
+
+  const defaultStudentId =
+    personasById["rohan"]?.studentId ?? initialPersonas[0]?.studentId ?? "";
+
+  const [activeStudentId, setActiveStudentId] =
+    useState<string>(defaultStudentId);
   const [messagesByStudent, setMessagesByStudent] = useState<
     Record<string, UiChatMessage[]>
   >({});
+  const [conversationIdByStudent, setConversationIdByStudent] = useState<
+    Record<string, string>
+  >(() =>
+    Object.fromEntries(
+      initialPersonas.map((persona) => [
+        persona.studentId,
+        createConversationId(persona.studentId),
+      ])
+    )
+  );
   const [selectedSubjectByStudent, setSelectedSubjectByStudent] = useState<
     Record<string, string>
   >(() =>
@@ -52,22 +83,76 @@ export function BhaiWorkspace({ initialPersonas }: BhaiWorkspaceProps) {
       ])
     )
   );
-  const [isGenerating, setIsGenerating] = useState(false);
+  const [streamingStudentId, setStreamingStudentId] = useState<string | null>(
+    null
+  );
   const [activeArtifact, setActiveArtifact] = useState<ArtifactRecord | null>(
+    null
+  );
+  const [verifyingArtifactId, setVerifyingArtifactId] = useState<string | null>(
+    null
+  );
+  const [artifactActionError, setArtifactActionError] = useState<string | null>(
     null
   );
   const [activeTrace, setActiveTrace] = useState<UiTraceView | null>(null);
   const [actionFeedbackByKey, setActionFeedbackByKey] = useState<
-    Record<string, string>
+    Record<string, ActionFeedbackState | undefined>
   >({});
+  const [pendingActionKey, setPendingActionKey] = useState<string | null>(null);
+  const [refreshingStudentId, setRefreshingStudentId] = useState<string | null>(
+    null
+  );
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const [mobilePanel, setMobilePanel] = useState<"chat" | "dashboard">("chat");
 
-  const activePersona = useMemo(
+  const activeAbortRef = useRef<AbortController | null>(null);
+  const activeStreamTokenRef = useRef<number>(0);
+  const activeStudentRef = useRef<string>(activeStudentId);
+
+  useEffect(() => {
+    activeStudentRef.current = activeStudentId;
+  }, [activeStudentId]);
+
+  useEffect(() => {
+    return () => {
+      activeAbortRef.current?.abort();
+    };
+  }, []);
+
+  const orderedPersonas = useMemo(
     () =>
-      initialPersonas.find((item) => item.studentId === activeStudentId) ??
-      initialPersonas[0],
-    [initialPersonas, activeStudentId]
+      personaOrder
+        .map((id) => personasById[id])
+        .filter((item): item is StudentSnapshotBundle => Boolean(item)),
+    [personaOrder, personasById]
   );
+
+  const activePersona =
+    personasById[activeStudentId] ?? orderedPersonas[0] ?? null;
+
+  const refreshSnapshot = useCallback(async (studentId: string) => {
+    setRefreshingStudentId(studentId);
+    setRefreshError(null);
+    const result = await fetchStudentSnapshot({ studentId });
+    setRefreshingStudentId((current) =>
+      current === studentId ? null : current
+    );
+
+    if (!result.ok) {
+      if (!result.aborted && activeStudentRef.current === studentId) {
+        setRefreshError(
+          result.error?.message ?? "Unable to refresh student snapshot."
+        );
+      }
+      return;
+    }
+
+    setPersonasById((prev) => ({
+      ...prev,
+      [studentId]: result.snapshot,
+    }));
+  }, []);
 
   if (!activePersona) {
     return (
@@ -86,10 +171,38 @@ export function BhaiWorkspace({ initialPersonas }: BhaiWorkspaceProps) {
     getDefaultSubjectId(activePersona);
 
   const handleSelectPersona = (nextStudentId: string) => {
+    if (nextStudentId === activePersona.studentId) {
+      return;
+    }
+
+    if (activeAbortRef.current) {
+      activeAbortRef.current.abort();
+      activeAbortRef.current = null;
+      activeStreamTokenRef.current += 1;
+      const previousId = activePersona.studentId;
+      setMessagesByStudent((prev) => ({
+        ...prev,
+        [previousId]: (prev[previousId] ?? []).map((msg) =>
+          msg.isStreaming
+            ? {
+                ...msg,
+                isStreaming: false,
+                errorMessage:
+                  msg.errorMessage ??
+                  "Request cancelled when switching student personas.",
+              }
+            : msg
+        ),
+      }));
+      setStreamingStudentId(null);
+    }
+
     setActiveStudentId(nextStudentId);
     setActiveArtifact(null);
+    setArtifactActionError(null);
     setActiveTrace(null);
-    setIsGenerating(false);
+    setRefreshError(null);
+    void refreshSnapshot(nextStudentId);
   };
 
   const handleSelectSubject = (subjectId: string) => {
@@ -99,94 +212,375 @@ export function BhaiWorkspace({ initialPersonas }: BhaiWorkspaceProps) {
     }));
   };
 
-  const handleSendMessage = (text: string) => {
+  const handleCancelStream = () => {
+    if (!activeAbortRef.current) {
+      return;
+    }
+    const targetStudentId = activePersona.studentId;
+    activeAbortRef.current.abort();
+    activeAbortRef.current = null;
+    activeStreamTokenRef.current += 1;
+    setStreamingStudentId(null);
+    setMessagesByStudent((prev) => ({
+      ...prev,
+      [targetStudentId]: (prev[targetStudentId] ?? []).map((msg) =>
+        msg.isStreaming
+          ? {
+              ...msg,
+              isStreaming: false,
+              errorMessage: msg.errorMessage ?? "Response stopped by user.",
+            }
+          : msg
+      ),
+    }));
+  };
+
+  const handleSendMessage = async (text: string) => {
     const trimmed = text.trim();
-    if (!trimmed) {
+    if (!trimmed || streamingStudentId !== null) {
       return;
     }
 
     const targetStudentId = activePersona.studentId;
+    const conversationId =
+      conversationIdByStudent[targetStudentId] ??
+      createConversationId(targetStudentId);
+    const priorHistory = messagesByStudent[targetStudentId] ?? [];
+
+    const nowIso = new Date().toISOString();
+    const userMsgId = `user-${Date.now()}`;
+    const assistantMsgId = `assistant-${Date.now() + 1}`;
+
     const userMsg: UiChatMessage = {
-      id: `user-${Date.now()}`,
+      id: userMsgId,
+      studentId: targetStudentId,
       role: "user",
       content: trimmed,
-      timestampIso: new Date().toISOString(),
+      timestampIso: nowIso,
     };
 
-    const previewAssistantMsg = buildPhase4PreviewResponse(
-      trimmed,
-      activePersona,
-      activeSubjectId
-    );
+    const assistantPlaceholder: UiChatMessage = {
+      id: assistantMsgId,
+      studentId: targetStudentId,
+      role: "assistant",
+      content: "",
+      timestampIso: nowIso,
+      isStreaming: true,
+    };
 
-    setIsGenerating(true);
+    const controller = new AbortController();
+    activeAbortRef.current = controller;
+    const streamToken = ++activeStreamTokenRef.current;
+
+    setStreamingStudentId(targetStudentId);
     setMessagesByStudent((prev) => ({
       ...prev,
-      [targetStudentId]: [
-        ...(prev[targetStudentId] ?? []),
-        userMsg,
-        previewAssistantMsg,
-      ],
+      [targetStudentId]: [...priorHistory, userMsg, assistantPlaceholder],
     }));
-    setIsGenerating(false);
+
+    const result = await streamBhaiChat({
+      studentId: targetStudentId,
+      conversationId,
+      history: priorHistory,
+      userMessage: trimmed,
+      signal: controller.signal,
+      onChunk: (chunk) => {
+        if (activeStreamTokenRef.current !== streamToken) {
+          return;
+        }
+        setMessagesByStudent((prev) => ({
+          ...prev,
+          [targetStudentId]: (prev[targetStudentId] ?? []).map((msg) =>
+            msg.id === assistantMsgId ? applyBhaiStreamChunk(msg, chunk) : msg
+          ),
+        }));
+
+        if (
+          chunk.type === "data-action-cards" &&
+          chunk.data.cards.some(
+            (card) =>
+              card.actionType === "SCHEDULE_REVISION" && card.mutated === true
+          )
+        ) {
+          void refreshSnapshot(targetStudentId);
+        }
+      },
+    });
+
+    if (activeStreamTokenRef.current !== streamToken) {
+      return;
+    }
+
+    activeAbortRef.current = null;
+    setStreamingStudentId(null);
+
+    if (!result.ok) {
+      setMessagesByStudent((prev) => ({
+        ...prev,
+        [targetStudentId]: (prev[targetStudentId] ?? []).map((msg) =>
+          msg.id === assistantMsgId
+            ? {
+                ...msg,
+                isStreaming: false,
+                errorCode: result.aborted ? "ABORTED" : result.error?.code,
+                errorMessage: result.aborted
+                  ? msg.errorMessage ?? "Response cancelled."
+                  : result.error?.message ??
+                    "Unable to complete Bhai chat request.",
+              }
+            : msg
+        ),
+      }));
+    } else {
+      setMessagesByStudent((prev) => ({
+        ...prev,
+        [targetStudentId]: (prev[targetStudentId] ?? []).map((msg) =>
+          msg.id === assistantMsgId ? { ...msg, isStreaming: false } : msg
+        ),
+      }));
+    }
   };
 
   const handleClearConversation = () => {
+    if (streamingStudentId !== null) {
+      return;
+    }
+    const targetId = activePersona.studentId;
     setMessagesByStudent((prev) => ({
       ...prev,
-      [activePersona.studentId]: [],
+      [targetId]: [],
+    }));
+    setConversationIdByStudent((prev) => ({
+      ...prev,
+      [targetId]: createConversationId(targetId),
     }));
     setActiveTrace(null);
   };
 
-  const handleTriggerAction = (
-    messageId: string,
-    card: UiActionCardPayload,
-    cardIndex: number
-  ) => {
-    const feedbackKey = `${messageId}:${cardIndex}`;
+  const handleOpenDashboardArtifact = async (artifact: ArtifactRecord) => {
+    if (verifyingArtifactId) {
+      return;
+    }
+    const targetStudentId = activePersona.studentId;
+    setArtifactActionError(null);
 
-    if (
-      card.actionType === "OPEN_PLUTO_NOTE" ||
-      card.actionType === "OPEN_KABIR_PACK"
-    ) {
-      const matched = activePersona.artifacts.artifacts.find(
-        (artifact) => artifact.artifactId === card.card.artifactId
-      );
-      if (matched) {
-        setActiveArtifact(matched);
-      } else {
-        setActionFeedbackByKey((prev) => ({
-          ...prev,
-          [feedbackKey]: "Artifact not found in the active student's records.",
-        }));
+    if (artifact.agentType === "PLUTO" && artifact.artifactType === "NOTES") {
+      setVerifyingArtifactId(artifact.artifactId);
+      const res = await executeActionCardRequest({
+        studentId: targetStudentId,
+        action: { type: "OPEN_PLUTO_NOTE", artifactId: artifact.artifactId },
+      });
+      setVerifyingArtifactId(null);
+      if (!res.ok) {
+        setArtifactActionError(
+          res.error?.message ?? "Artifact ownership check failed."
+        );
+        return;
+      }
+      if (res.data.actionType === "OPEN_PLUTO_NOTE") {
+        setActiveArtifact({
+          ...artifact,
+          title: res.data.card.title,
+          description: res.data.card.description,
+          content: res.data.card.content,
+        });
       }
       return;
     }
 
+    if (
+      artifact.agentType === "KABIR" &&
+      (artifact.artifactType === "QBANK" ||
+        artifact.artifactType === "PYQ_PACK" ||
+        artifact.artifactType === "VIVA_IMP" ||
+        artifact.artifactType === "FORMULA_LIST")
+    ) {
+      setVerifyingArtifactId(artifact.artifactId);
+      const res = await executeActionCardRequest({
+        studentId: targetStudentId,
+        action: { type: "OPEN_KABIR_PACK", artifactId: artifact.artifactId },
+      });
+      setVerifyingArtifactId(null);
+      if (!res.ok) {
+        setArtifactActionError(
+          res.error?.message ?? "Artifact ownership check failed."
+        );
+        return;
+      }
+      if (res.data.actionType === "OPEN_KABIR_PACK") {
+        setActiveArtifact({
+          ...artifact,
+          title: res.data.card.title,
+          description: res.data.card.description,
+          content: res.data.card.content,
+        });
+      }
+      return;
+    }
+
+    if (artifact.studentId !== targetStudentId) {
+      setArtifactActionError(
+        "Artifact does not belong to the active student persona."
+      );
+      return;
+    }
+    setActiveArtifact(artifact);
+  };
+
+  const handleTriggerAction = async (
+    messageId: string,
+    card: UiActionCardPayload,
+    cardIndex: number
+  ) => {
+    const actionKey = `${messageId}:${cardIndex}`;
+    if (pendingActionKey !== null) {
+      return;
+    }
+
+    const targetStudentId = activePersona.studentId;
+    let actionPayload: ActionPayloadUnion | null = null;
+
     if (card.actionType === "SCHEDULE_REVISION") {
+      if (card.mutated) {
+        return;
+      }
+      actionPayload = {
+        type: "SCHEDULE_REVISION",
+        subjectId: card.subjectId,
+        title: card.title,
+        description: card.description,
+        scheduledDate:
+          card.scheduledDate ?? new Date(Date.now() + 86_400_000).toISOString(),
+        durationMinutes: card.durationMinutes,
+        priority: card.priority,
+        ...(card.startTime ? { startTime: card.startTime } : {}),
+        ...(card.idempotencyKey ? { idempotencyKey: card.idempotencyKey } : {}),
+      };
+    } else if (card.actionType === "OPEN_PLUTO_NOTE") {
+      actionPayload = {
+        type: "OPEN_PLUTO_NOTE",
+        artifactId: card.card.artifactId,
+      };
+    } else if (card.actionType === "OPEN_KABIR_PACK") {
+      actionPayload = {
+        type: "OPEN_KABIR_PACK",
+        artifactId: card.card.artifactId,
+      };
+    } else if (card.actionType === "START_QUIZ") {
+      actionPayload = {
+        type: "START_QUIZ",
+        subjectId: card.card.subjectId,
+        ...(card.card.moduleNumber !== null
+          ? { moduleNumber: card.card.moduleNumber }
+          : {}),
+        ...(card.card.topicName ? { topicName: card.card.topicName } : {}),
+      };
+    } else if (card.actionType === "ASK_UZI_RULE") {
+      actionPayload = {
+        type: "ASK_UZI_RULE",
+        question: card.handoffRequest.question,
+        ...(card.handoffRequest.subjectId
+          ? { subjectId: card.handoffRequest.subjectId }
+          : {}),
+      };
+    }
+
+    if (!actionPayload) {
+      return;
+    }
+
+    setPendingActionKey(actionKey);
+    const result = await executeActionCardRequest({
+      studentId: targetStudentId,
+      action: actionPayload,
+    });
+    setPendingActionKey(null);
+
+    if (!result.ok) {
       setActionFeedbackByKey((prev) => ({
         ...prev,
-        [feedbackKey]:
-          "Preview action only in Phase 4 — persisted MongoDB task scheduling wires in Phase 5.",
+        [actionKey]: {
+          status: "error",
+          text:
+            result.error?.message ?? "Unable to execute Action Card request.",
+        },
       }));
       return;
     }
 
-    if (card.actionType === "START_QUIZ") {
+    const data = result.data;
+
+    if (data.actionType === "SCHEDULE_REVISION") {
+      setMessagesByStudent((prev) => ({
+        ...prev,
+        [targetStudentId]: (prev[targetStudentId] ?? []).map((msg) =>
+          msg.id === messageId && msg.actionCards
+            ? {
+                ...msg,
+                actionCards: msg.actionCards.map((item, idx) =>
+                  idx === cardIndex ? data : item
+                ),
+              }
+            : msg
+        ),
+      }));
       setActionFeedbackByKey((prev) => ({
         ...prev,
-        [feedbackKey]:
-          "Quiz preview only in Phase 4 — interactive quiz flow wires in Phase 5.",
+        [actionKey]: {
+          status: "success",
+          text: data.message,
+        },
+      }));
+      await refreshSnapshot(targetStudentId);
+      return;
+    }
+
+    if (
+      data.actionType === "OPEN_PLUTO_NOTE" ||
+      data.actionType === "OPEN_KABIR_PACK"
+    ) {
+      setActiveArtifact({
+        artifactId: data.card.artifactId,
+        studentId: targetStudentId,
+        subjectId: data.card.subjectId,
+        subjectName: data.card.subjectName,
+        agentType: data.card.agentType,
+        artifactType: data.card.artifactType,
+        title: data.card.title,
+        description: data.card.description,
+        ...(data.card.module ? { module: data.card.module } : {}),
+        content: data.card.content,
+        createdAt: data.card.createdAt,
+        updatedAt: data.card.createdAt,
+      });
+      setActionFeedbackByKey((prev) => ({
+        ...prev,
+        [actionKey]: {
+          status: "success",
+          text: "Verified student ownership and opened saved artifact.",
+        },
       }));
       return;
     }
 
-    if (card.actionType === "ASK_UZI_RULE") {
+    if (data.actionType === "START_QUIZ") {
       setActionFeedbackByKey((prev) => ({
         ...prev,
-        [feedbackKey]:
-          "Handoff request prepared. Live Uzi orchestration connects in Phase 5.",
+        [actionKey]: {
+          status: "info",
+          text: data.card.note,
+        },
+      }));
+      return;
+    }
+
+    if (data.actionType === "ASK_UZI_RULE") {
+      setActionFeedbackByKey((prev) => ({
+        ...prev,
+        [actionKey]: {
+          status: "info",
+          text: `Structured handoff prepared (${data.handoffRequest.status}). University rules were not automatically verified.`,
+        },
       }));
     }
   };
@@ -205,13 +599,14 @@ export function BhaiWorkspace({ initialPersonas }: BhaiWorkspaceProps) {
                 Bhai — The Agentic Study Orchestrator
               </h1>
               <p className="text-[11px] text-slate-500">
-                BrainHeaters Academic Workspace · Demo personas (not production auth)
+                BrainHeaters Academic Workspace · Demo personas (not production
+                auth)
               </p>
             </div>
           </div>
 
           <PersonaSwitcher
-            personas={initialPersonas}
+            personas={orderedPersonas}
             activeStudentId={activePersona.studentId}
             onSelectPersona={handleSelectPersona}
           />
@@ -269,14 +664,17 @@ export function BhaiWorkspace({ initialPersonas }: BhaiWorkspaceProps) {
             <ChatPanel
               persona={activePersona}
               messages={activeMessages}
-              isGenerating={isGenerating}
+              isStreaming={streamingStudentId === activePersona.studentId}
               selectedSubjectId={activeSubjectId}
               onSelectSubject={handleSelectSubject}
               onSendMessage={handleSendMessage}
+              onCancelStream={handleCancelStream}
+              onRetryPrompt={handleSendMessage}
               onClearConversation={handleClearConversation}
               onOpenTrace={setActiveTrace}
               onTriggerAction={handleTriggerAction}
               actionFeedbackByKey={actionFeedbackByKey}
+              pendingActionKey={pendingActionKey}
             />
           </div>
         </div>
@@ -291,9 +689,16 @@ export function BhaiWorkspace({ initialPersonas }: BhaiWorkspaceProps) {
         >
           <StudentSnapshotPanel
             persona={activePersona}
-            onOpenArtifact={setActiveArtifact}
+            onOpenArtifact={handleOpenDashboardArtifact}
+            verifyingArtifactId={verifyingArtifactId}
+            artifactActionError={artifactActionError}
           />
-          <MyPlanPanel persona={activePersona} />
+          <MyPlanPanel
+            persona={activePersona}
+            isRefreshing={refreshingStudentId === activePersona.studentId}
+            refreshError={refreshError}
+            onRefreshPlan={() => void refreshSnapshot(activePersona.studentId)}
+          />
         </aside>
       </main>
 
