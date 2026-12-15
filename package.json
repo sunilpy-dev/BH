@@ -12,7 +12,8 @@
     "test:tools": "tsx --test src/lib/tools/__tests__/tools.test.ts",
     "test:agent": "tsx --test src/lib/agent/__tests__/orchestrator.test.ts",
     "test:integration": "tsx --test src/lib/chat/__tests__/integration.test.ts",
-    "test:ui": "tsx --test src/components/chat/__tests__/markdown-rendering.test.tsx"
+    "test:ui": "tsx --test src/components/chat/__tests__/markdown-rendering.test.tsx",
+    "eval:grounding": "tsx --test src/lib/agent/__tests__/eval-suite.test.ts"
   },
   "dependencies": {
     "@ai-sdk/google": "^4.0.139",

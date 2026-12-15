@@ -66,7 +66,10 @@ export function StudentSnapshotPanel({
 
           <div className="text-right">
             <div className="text-xs font-semibold text-slate-900">
-              {progress.overallSummary.averageCompletionPercentage}% overall
+              {progress.overallSummary.trackingStatus === "UNTRACKED" ||
+              progress.overallSummary.totalMaterialRecords === 0
+                ? "Untracked"
+                : `${progress.overallSummary.averageCompletionPercentage}% overall`}
             </div>
             <div className="text-[11px] text-slate-500">
               {progress.student.currentStreak}d study streak
@@ -98,22 +101,28 @@ export function StudentSnapshotPanel({
 
         {/* Material Type Breakdown */}
         <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
-          {progress.byMaterialType.map((mat) => (
-            <div
-              key={mat.materialType}
-              className="rounded-lg border border-slate-200 bg-white px-2.5 py-2"
-            >
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                {MATERIAL_LABELS[mat.materialType] ?? mat.materialType}
+          {progress.byMaterialType.map((mat) => {
+            const isUntracked =
+              mat.trackingStatus === "UNTRACKED" || mat.recordCount === 0;
+            return (
+              <div
+                key={mat.materialType}
+                className="rounded-lg border border-slate-200 bg-white px-2.5 py-2"
+              >
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  {MATERIAL_LABELS[mat.materialType] ?? mat.materialType}
+                </div>
+                <div className="mt-0.5 text-sm font-bold text-slate-900">
+                  {isUntracked ? "Untracked" : `${mat.completionPercentage}%`}
+                </div>
+                <div className="text-[10px] text-slate-500">
+                  {isUntracked
+                    ? "No progress records"
+                    : `${mat.completed}/${mat.total} ${mat.unit} · ${mat.remaining} left`}
+                </div>
               </div>
-              <div className="mt-0.5 text-sm font-bold text-slate-900">
-                {mat.completionPercentage}%
-              </div>
-              <div className="text-[10px] text-slate-500">
-                {mat.completed}/{mat.total} {mat.unit} · {mat.remaining} left
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
 
         {/* Upcoming Exam / ATKT Alert */}
@@ -158,7 +167,12 @@ export function StudentSnapshotPanel({
           </p>
         ) : (
           <div className="mt-3 space-y-3">
-            {progress.subjects.map((subject) => (
+            {progress.subjects.map((subject) => {
+              const isSubjectUntracked =
+                subject.progressStatus === "UNTRACKED" ||
+                subject.hasProgressRecords === false ||
+                subject.materials.length === 0;
+              return (
               <div
                 key={subject.subjectId}
                 className="rounded-lg border border-slate-200 bg-slate-50/50 p-3"
@@ -180,7 +194,9 @@ export function StudentSnapshotPanel({
                     </div>
                   </div>
                   <span className="text-xs font-bold text-slate-900">
-                    {subject.averageCompletionPercentage}%
+                    {isSubjectUntracked
+                      ? "Untracked"
+                      : `${subject.averageCompletionPercentage}%`}
                   </span>
                 </div>
 
@@ -189,13 +205,19 @@ export function StudentSnapshotPanel({
                   <div
                     className="h-full rounded-full bg-indigo-600 transition-all"
                     style={{
-                      width: `${Math.min(100, Math.max(0, subject.averageCompletionPercentage))}%`,
+                      width: isSubjectUntracked
+                        ? "0%"
+                        : `${Math.min(100, Math.max(0, subject.averageCompletionPercentage))}%`,
                     }}
                   />
                 </div>
 
                 {/* Materials */}
-                {subject.materials.length > 0 && (
+                {isSubjectUntracked ? (
+                  <p className="mt-2 text-[11px] text-slate-500">
+                    No tracked study material progress recorded for this subject yet.
+                  </p>
+                ) : (
                   <ul className="mt-2 space-y-1">
                     {subject.materials.map((mat, idx) => {
                       const hasPages = typeof mat.totalPages === "number";
@@ -220,7 +242,8 @@ export function StudentSnapshotPanel({
                   </ul>
                 )}
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>

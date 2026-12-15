@@ -35,6 +35,35 @@ export async function handlePlutoSpecialist(
   }
 
   const subjectScope = resolveSpecialistSubjectScope(progressRes, ctx.subject);
+  if (subjectScope.status === "SUBJECT_AMBIGUOUS") {
+    return SpecialistHandoffOutputSchema.parse({
+      specialist: "PLUTO",
+      specialistLabel: "Pluto — Study Notes Specialist",
+      executed: true,
+      reason: ctx.reason,
+      studentId: ctx.studentId,
+      dataStatus: unavailableSources.length > 0 ? "PARTIAL" : "COMPLETE",
+      unavailableSources,
+      subjectMatched: false,
+      clarificationRequired: true,
+      subjectContext: null,
+      summary: `Requested subject "${subjectScope.requestedSubject}" is ambiguous (${subjectScope.ambiguousCandidates.join(", ")}); clarification required.`,
+      verifiedFacts: [
+        `Requested subject "${subjectScope.requestedSubject}" matched multiple enrolled subjects for student "${ctx.studentId}": ${subjectScope.ambiguousCandidates.join(", ")}.`,
+      ],
+      guidancePoints: [
+        `Ask the student to clarify which subject they want saved Pluto notes or BH Notes progress for: ${subjectScope.ambiguousCandidates.join(" or ")}.`,
+      ],
+      referencedArtifacts: [],
+      artifactContentIncluded: false,
+      verificationRequired: true,
+      newNoteSaved: false,
+      limitations: [
+        `Ambiguous subject "${subjectScope.requestedSubject}" (${subjectScope.ambiguousCandidates.join(", ")}) — no substitute subject or cross-subject totals were used.`,
+      ],
+    });
+  }
+
   if (subjectScope.status === "SUBJECT_NOT_FOUND") {
     return SpecialistHandoffOutputSchema.parse({
       specialist: "PLUTO",
@@ -55,6 +84,7 @@ export async function handlePlutoSpecialist(
         "Ask the student to clarify which enrolled subject they want saved Pluto notes or BH Notes progress for.",
       ],
       referencedArtifacts: [],
+      artifactContentIncluded: false,
       verificationRequired: true,
       newNoteSaved: false,
       limitations: [
@@ -85,6 +115,10 @@ export async function handlePlutoSpecialist(
     verifiedFacts.push(
       `BH Notes completion (${scopePrefix}): ${bhNotesSummary.completed}/${bhNotesSummary.total} ${bhNotesSummary.unit} (${bhNotesSummary.completionPercentage}%), ${bhNotesSummary.remaining} ${bhNotesSummary.unit} remaining.`
     );
+  } else {
+    verifiedFacts.push(
+      `BH Notes completion (${scopePrefix}): untracked (no stored BH Notes progress records in database).`
+    );
   }
 
   if (!artifactsRes.ok) {
@@ -96,7 +130,7 @@ export async function handlePlutoSpecialist(
       const safeTitle = sanitizeUntrustedText(note.title);
       const safeDescription = sanitizeUntrustedText(note.description);
       verifiedFacts.push(
-        `Saved Pluto note "${safeTitle}" (${note.subjectName}, saved ${note.createdAt.slice(0, 10)}): ${safeDescription}`
+        `METADATA ONLY (full saved note body not loaded in handoff): Saved Pluto note "${safeTitle}" (${note.subjectName}, saved ${note.createdAt.slice(0, 10)}): ${safeDescription}`
       );
     }
   } else {
@@ -126,7 +160,7 @@ export async function handlePlutoSpecialist(
       ];
 
   const limitations = [
-    "Pluto only references existing saved notes in MongoDB; no new Pluto note was created or saved.",
+    "Pluto specialist handoff surfaces saved note metadata only (full note content is not returned here); call get_agent_artifacts before quoting note body, and no new Pluto note was created or saved.",
     ...(unavailableSources.length > 0
       ? [`Unavailable data sources: ${unavailableSources.join(", ")}.`]
       : []),
@@ -163,6 +197,7 @@ export async function handlePlutoSpecialist(
       subjectName: note.subjectName,
       createdAt: note.createdAt,
     })),
+    artifactContentIncluded: false,
     verificationRequired: unavailableSources.length > 0,
     newNoteSaved: false,
     limitations,

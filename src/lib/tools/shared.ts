@@ -132,25 +132,82 @@ export async function findStudentSubjects(
   return rawList.map((doc) => SubjectSchema.parse(doc));
 }
 
+export type SubjectMatchType =
+  | "NONE"
+  | "EXACT"
+  | "PARTIAL_UNAMBIGUOUS"
+  | "AMBIGUOUS"
+  | "UNMATCHED";
+
 export interface SubjectMatchResult {
   requested: string | null;
   matchedSubject: Subject | null;
+  matchType: SubjectMatchType;
+  ambiguousCandidates: string[];
+}
+
+function tokenizeAlphaNum(input: string): string[] {
+  return input
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((token) => token.length > 0);
+}
+
+function isTokenSafeSubjectMatch(
+  subjectName: string,
+  queryTokens: string[]
+): boolean {
+  if (queryTokens.length === 0) {
+    return false;
+  }
+  const subjectWords = tokenizeAlphaNum(subjectName);
+  if (subjectWords.length === 0) {
+    return false;
+  }
+
+  if (queryTokens.length === 1) {
+    const token = queryTokens[0];
+    if (token.length < 3) {
+      return false;
+    }
+    return subjectWords.some(
+      (word) => word === token || (token.length >= 5 && word.startsWith(token))
+    );
+  }
+
+  return queryTokens.every((qToken) =>
+    subjectWords.some(
+      (word) => word === qToken || (qToken.length >= 3 && word.startsWith(qToken))
+    )
+  );
 }
 
 /**
- * Matches a caller-supplied subject string (ID, code, or name) against the student's enrolled subjects.
+ * Matches a caller-supplied subject string (ID, code, or name) against the student's enrolled subjects
+ * without accepting short/ambiguous cross-subject substrings.
  */
 export function matchStudentSubject(
   subjects: Subject[],
   subjectQuery?: string
 ): SubjectMatchResult {
   if (!subjectQuery) {
-    return { requested: null, matchedSubject: null };
+    return {
+      requested: null,
+      matchedSubject: null,
+      matchType: "NONE",
+      ambiguousCandidates: [],
+    };
   }
 
-  const normalized = subjectQuery.trim().toLowerCase();
+  const trimmed = subjectQuery.trim();
+  const normalized = trimmed.toLowerCase();
   if (!normalized) {
-    return { requested: null, matchedSubject: null };
+    return {
+      requested: null,
+      matchedSubject: null,
+      matchType: "NONE",
+      ambiguousCandidates: [],
+    };
   }
 
   const exactMatch = subjects.find(
@@ -160,15 +217,41 @@ export function matchStudentSubject(
       s.subjectName.toLowerCase() === normalized
   );
   if (exactMatch) {
-    return { requested: subjectQuery.trim(), matchedSubject: exactMatch };
+    return {
+      requested: trimmed,
+      matchedSubject: exactMatch,
+      matchType: "EXACT",
+      ambiguousCandidates: [],
+    };
   }
 
+  const queryTokens = tokenizeAlphaNum(normalized);
   const partialMatches = subjects.filter((s) =>
-    s.subjectName.toLowerCase().includes(normalized)
+    isTokenSafeSubjectMatch(s.subjectName, queryTokens)
   );
+
   if (partialMatches.length === 1) {
-    return { requested: subjectQuery.trim(), matchedSubject: partialMatches[0] };
+    return {
+      requested: trimmed,
+      matchedSubject: partialMatches[0],
+      matchType: "PARTIAL_UNAMBIGUOUS",
+      ambiguousCandidates: [],
+    };
   }
 
-  return { requested: subjectQuery.trim(), matchedSubject: null };
+  if (partialMatches.length > 1) {
+    return {
+      requested: trimmed,
+      matchedSubject: null,
+      matchType: "AMBIGUOUS",
+      ambiguousCandidates: partialMatches.map((s) => s.subjectName),
+    };
+  }
+
+  return {
+    requested: trimmed,
+    matchedSubject: null,
+    matchType: "UNMATCHED",
+    ambiguousCandidates: [],
+  };
 }

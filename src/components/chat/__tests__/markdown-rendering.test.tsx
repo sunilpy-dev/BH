@@ -2,11 +2,16 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { SpecialistHandoffBadge } from "@/components/agents/SpecialistHandoffBadge";
 import { ChatPanel } from "@/components/chat/ChatPanel";
 import { MarkdownMessage } from "@/components/chat/MarkdownMessage";
 import { applyBhaiStreamChunk } from "@/lib/chat/bhai-client";
 import { preprocessAssistantMarkdown } from "@/lib/chat/markdown";
-import type { StudentSnapshotBundle, UiChatMessage } from "@/lib/types/workspace";
+import type {
+  SpecialistKey,
+  StudentSnapshotBundle,
+  UiChatMessage,
+} from "@/lib/types/workspace";
 
 const MOCK_PERSONA: StudentSnapshotBundle = {
   studentId: "rohan",
@@ -320,5 +325,58 @@ describe("Safe Assistant Markdown & Action Card Rendering", () => {
     assert.equal(streamingCompleteHtml, finishedHtml);
     assert.match(finishedHtml, /<strong[^>]*>Step 1:<\/strong> Revise Deadlocks/);
     assert.match(finishedHtml, /<pre[^>]*><code[^>]*>const x = 1;\n<\/code><\/pre>/);
+  });
+
+  it("HR-03: renders specialist-appropriate verification banners for UZI vs KABIR, PLUTO, and LILIC", () => {
+    const specialists: ReadonlyArray<{ key: SpecialistKey; label: string }> = [
+      { key: "UZI", label: "Uzi — University & ATKT Rules Specialist" },
+      { key: "KABIR", label: "Kabir — QBank, PYQ & VIVA IMP Specialist" },
+      { key: "PLUTO", label: "Pluto — Study Notes Specialist" },
+      { key: "LILIC", label: "Lilic — Doubt & Concept Specialist" },
+    ];
+
+    for (const spec of specialists) {
+      const withWarningHtml = renderToStaticMarkup(
+        React.createElement(SpecialistHandoffBadge, {
+          handoff: {
+            handoffId: `hoff-warn-${spec.key.toLowerCase()}`,
+            specialist: spec.key,
+            specialistLabel: spec.label,
+            reason: `Check ${spec.key} details`,
+            status: "completed",
+            summary: `Reviewed ${spec.key} scope.`,
+            verificationRequired: true,
+          },
+        })
+      );
+
+      assert.match(withWarningHtml, /Verification required:/);
+      if (spec.key === "UZI") {
+        assert.match(withWarningHtml, /University\/ATKT regulations/);
+        assert.match(withWarningHtml, /official university circular/);
+      } else {
+        assert.match(withWarningHtml, /Subject context or stored study records/);
+        assert.ok(!withWarningHtml.includes("University/ATKT"));
+        assert.ok(!withWarningHtml.includes("university circular"));
+        assert.ok(!/database\s+(failure|error|outage)/i.test(withWarningHtml));
+      }
+
+      const withoutWarningHtml = renderToStaticMarkup(
+        React.createElement(SpecialistHandoffBadge, {
+          handoff: {
+            handoffId: `hoff-clean-${spec.key.toLowerCase()}`,
+            specialist: spec.key,
+            specialistLabel: spec.label,
+            reason: `Check ${spec.key} details`,
+            status: "completed",
+            summary: `Reviewed ${spec.key} scope.`,
+            verificationRequired: false,
+          },
+        })
+      );
+
+      assert.ok(!withoutWarningHtml.includes("Verification required:"));
+      assert.ok(!withoutWarningHtml.includes("University/ATKT"));
+    }
   });
 });

@@ -64,6 +64,10 @@ export const GetWeakTopicsDataSchema = z.object({
     requested: nonEmptyString.nullable(),
     matchedSubjectId: identifierSchema.nullable(),
     matchedSubjectName: nonEmptyString.nullable(),
+    matchType: z
+      .enum(["NONE", "EXACT", "PARTIAL_UNAMBIGUOUS", "AMBIGUOUS", "UNMATCHED"])
+      .optional(),
+    ambiguousMatches: z.array(nonEmptyString).optional(),
   }),
   rankingMethodology: nonEmptyString,
   weakTopics: z.array(RankedWeakTopicSchema),
@@ -139,6 +143,8 @@ export async function get_weak_topics(
           requested: subjectMatch.requested,
           matchedSubjectId: null,
           matchedSubjectName: null,
+          matchType: subjectMatch.matchType,
+          ambiguousMatches: subjectMatch.ambiguousCandidates,
         },
         rankingMethodology: RANKING_METHODOLOGY,
         weakTopics: [],
@@ -206,6 +212,8 @@ export async function get_weak_topics(
         requested: subjectMatch.requested,
         matchedSubjectId: subjectMatch.matchedSubject?.subjectId ?? null,
         matchedSubjectName: subjectMatch.matchedSubject?.subjectName ?? null,
+        matchType: subjectMatch.matchType,
+        ambiguousMatches: subjectMatch.ambiguousCandidates,
       },
       rankingMethodology: RANKING_METHODOLOGY,
       weakTopics: attempted.map((entry, idx) => ({

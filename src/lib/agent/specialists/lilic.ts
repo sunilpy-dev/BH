@@ -44,6 +44,34 @@ export async function handleLilicSpecialist(
   }
 
   const subjectScope = resolveSpecialistSubjectScope(progressRes, ctx.subject);
+  if (subjectScope.status === "SUBJECT_AMBIGUOUS") {
+    return SpecialistHandoffOutputSchema.parse({
+      specialist: "LILIC",
+      specialistLabel: "Lilic — Doubt & Concept Specialist",
+      executed: true,
+      reason: ctx.reason,
+      studentId: ctx.studentId,
+      dataStatus: unavailableSources.length > 0 ? "PARTIAL" : "COMPLETE",
+      unavailableSources,
+      subjectMatched: false,
+      clarificationRequired: true,
+      subjectContext: null,
+      summary: `Requested subject "${subjectScope.requestedSubject}" is ambiguous (${subjectScope.ambiguousCandidates.join(", ")}); clarification required.`,
+      verifiedFacts: [
+        `Requested subject "${subjectScope.requestedSubject}" matched multiple enrolled subjects for student "${ctx.studentId}": ${subjectScope.ambiguousCandidates.join(", ")}.`,
+      ],
+      guidancePoints: [
+        `Ask the student to clarify which subject they mean before referencing subject-specific doubts or weak topics: ${subjectScope.ambiguousCandidates.join(" or ")}.`,
+      ],
+      referencedArtifacts: [],
+      artifactContentIncluded: false,
+      verificationRequired: true,
+      limitations: [
+        `Ambiguous subject "${subjectScope.requestedSubject}" (${subjectScope.ambiguousCandidates.join(", ")}) — no substitute subject was assumed.`,
+      ],
+    });
+  }
+
   if (subjectScope.status === "SUBJECT_NOT_FOUND") {
     return SpecialistHandoffOutputSchema.parse({
       specialist: "LILIC",
@@ -64,6 +92,7 @@ export async function handleLilicSpecialist(
         `Ask the student to clarify which subject they mean before referencing subject-specific doubts or weak topics.`,
       ],
       referencedArtifacts: [],
+      artifactContentIncluded: false,
       verificationRequired: true,
       limitations: [
         `Subject "${subjectScope.requestedSubject}" was not found for this student; no substitute subject was assumed.`,
@@ -89,7 +118,7 @@ export async function handleLilicSpecialist(
       const safeTitle = sanitizeUntrustedText(art.title);
       const safeDescription = sanitizeUntrustedText(art.description);
       verifiedFacts.push(
-        `Existing Lilic doubt "${safeTitle}" (${art.subjectName}, saved ${art.createdAt.slice(0, 10)}): ${safeDescription}`
+        `METADATA ONLY (full saved doubt body not loaded in handoff): Existing Lilic doubt "${safeTitle}" (${art.subjectName}, saved ${art.createdAt.slice(0, 10)}): ${safeDescription}`
       );
     }
   } else {
@@ -137,7 +166,7 @@ export async function handleLilicSpecialist(
       ];
 
   const limitations = [
-    "Lilic provides conceptual guidance grounded in stored student artifacts and scores; no new doubt artifact was persisted in this turn.",
+    "Lilic specialist handoff surfaces saved doubt metadata only (full doubt body is not loaded unless fetched via get_agent_artifacts); no new doubt artifact was persisted in this turn.",
     ...(unavailableSources.length > 0
       ? [`Unavailable data sources: ${unavailableSources.join(", ")}.`]
       : []),
@@ -174,6 +203,7 @@ export async function handleLilicSpecialist(
       subjectName: art.subjectName,
       createdAt: art.createdAt,
     })),
+    artifactContentIncluded: false,
     verificationRequired: unavailableSources.length > 0,
     limitations,
   });

@@ -73,6 +73,20 @@ export const GetStudyPlanDataSchema = z.object({
   upcomingTasks: z.array(PlanTaskItemSchema),
   completedTasks: z.array(PlanTaskItemSchema),
   upcomingExams: z.array(PlanExamItemSchema),
+  examSummary: z
+    .object({
+      upcomingCount: z.number().int().nonnegative(),
+      pastOrCompletedCount: z.number().int().nonnegative(),
+      hasAnyExamRecords: z.boolean(),
+    })
+    .optional(),
+  availabilityContext: z
+    .object({
+      timetableStored: z.literal(false),
+      freeBusyChecked: z.literal(false),
+      note: nonEmptyString,
+    })
+    .optional(),
 });
 
 export type GetStudyPlanData = z.infer<typeof GetStudyPlanDataSchema>;
@@ -164,6 +178,82 @@ function toPlanExamItem(
   };
 }
 
+export interface BuildStudyPlanParams {
+  studentId: string;
+  range: StudyPlanRange;
+  referenceDate: Date;
+  tasks: StudyTask[];
+  exams: Exam[];
+}
+
+/**
+ * Pure deterministic builder for get_study_plan output.
+ * Separates upcoming vs past/completed exams and explicitly states that timetable free/busy availability is not stored.
+ */
+export function buildStudyPlanData({
+  studentId,
+  range,
+  referenceDate,
+  tasks,
+  exams,
+}: BuildStudyPlanParams): GetStudyPlanData {
+  const rangeStart = startOfLocalDay(referenceDate);
+  const rangeEnd = endOfLocalDayOffset(rangeStart, getRangeDayOffset(range));
+
+  const overdueTasks: ReturnType<typeof toPlanTaskItem>[] = [];
+  const upcomingTasks: ReturnType<typeof toPlanTaskItem>[] = [];
+  const completedTasks: ReturnType<typeof toPlanTaskItem>[] = [];
+
+  for (const task of tasks) {
+    const scheduledMs = task.scheduledDate.getTime();
+
+    if (task.status === "COMPLETED") {
+      completedTasks.push(toPlanTaskItem(task, false));
+      continue;
+    }
+
+    if (task.status === "OVERDUE" || scheduledMs < rangeStart.getTime()) {
+      overdueTasks.push(toPlanTaskItem(task, true));
+      continue;
+    }
+
+    if (scheduledMs >= rangeStart.getTime() && scheduledMs <= rangeEnd.getTime()) {
+      upcomingTasks.push(toPlanTaskItem(task, false));
+    }
+  }
+
+  const upcomingExams = exams
+    .filter(
+      (exam) =>
+        exam.status !== "COMPLETED" &&
+        exam.examDate.getTime() >= rangeStart.getTime()
+    )
+    .map((exam) => toPlanExamItem(exam, rangeStart, rangeEnd));
+
+  return {
+    studentId,
+    range,
+    timezoneStrategy: TIMEZONE_STRATEGY,
+    referenceTimestamp: referenceDate.toISOString(),
+    rangeStart: rangeStart.toISOString(),
+    rangeEnd: rangeEnd.toISOString(),
+    overdueTasks,
+    upcomingTasks,
+    completedTasks,
+    upcomingExams,
+    examSummary: {
+      upcomingCount: upcomingExams.length,
+      pastOrCompletedCount: Math.max(0, exams.length - upcomingExams.length),
+      hasAnyExamRecords: exams.length > 0,
+    },
+    availabilityContext: {
+      timetableStored: false,
+      freeBusyChecked: false,
+      note: "Class/lecture timetable and personal busy slots are not stored in the database; scheduling relies on existing study tasks only.",
+    },
+  };
+}
+
 /**
  * Retrieves upcoming tasks, overdue tasks, completed context tasks, and upcoming exam dates for a range.
  */
@@ -181,8 +271,6 @@ export async function get_study_plan(
 
   const { studentId, range, referenceDate } = parsedInput.data;
   const now = referenceDate ?? new Date();
-  const rangeStart = startOfLocalDay(now);
-  const rangeEnd = endOfLocalDayOffset(rangeStart, getRangeDayOffset(range));
 
   try {
     const db = await getVerifiedDb();
@@ -199,7 +287,7 @@ export async function get_study_plan(
         .toArray(),
       db
         .collection(COLLECTION_NAMES.EXAMS)
-        .find({ studentId, status: { $ne: "COMPLETED" } })
+        .find({ studentId })
         .sort({ examDate: 1 })
         .toArray(),
     ]);
@@ -207,44 +295,16 @@ export async function get_study_plan(
     const tasks = rawTasks.map((doc) => StudyTaskSchema.parse(doc));
     const exams = rawExams.map((doc) => ExamSchema.parse(doc));
 
-    const overdueTasks: ReturnType<typeof toPlanTaskItem>[] = [];
-    const upcomingTasks: ReturnType<typeof toPlanTaskItem>[] = [];
-    const completedTasks: ReturnType<typeof toPlanTaskItem>[] = [];
-
-    for (const task of tasks) {
-      const scheduledMs = task.scheduledDate.getTime();
-
-      if (task.status === "COMPLETED") {
-        completedTasks.push(toPlanTaskItem(task, false));
-        continue;
-      }
-
-      if (task.status === "OVERDUE" || scheduledMs < rangeStart.getTime()) {
-        overdueTasks.push(toPlanTaskItem(task, true));
-        continue;
-      }
-
-      if (scheduledMs >= rangeStart.getTime() && scheduledMs <= rangeEnd.getTime()) {
-        upcomingTasks.push(toPlanTaskItem(task, false));
-      }
-    }
-
-    const upcomingExams = exams
-      .filter((exam) => exam.examDate.getTime() >= rangeStart.getTime())
-      .map((exam) => toPlanExamItem(exam, rangeStart, rangeEnd));
-
-    return toolSuccess(GetStudyPlanOutputSchema, {
-      studentId,
-      range,
-      timezoneStrategy: TIMEZONE_STRATEGY,
-      referenceTimestamp: now.toISOString(),
-      rangeStart: rangeStart.toISOString(),
-      rangeEnd: rangeEnd.toISOString(),
-      overdueTasks,
-      upcomingTasks,
-      completedTasks,
-      upcomingExams,
-    });
+    return toolSuccess(
+      GetStudyPlanOutputSchema,
+      buildStudyPlanData({
+        studentId,
+        range,
+        referenceDate: now,
+        tasks,
+        exams,
+      })
+    );
   } catch (error: unknown) {
     return mapSafeToolError(error, "Failed to retrieve student study plan.");
   }

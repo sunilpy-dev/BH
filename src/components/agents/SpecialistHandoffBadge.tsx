@@ -85,7 +85,9 @@ export function SpecialistHandoffBadge({
 
       {handoff.verificationRequired && (
         <p className="mt-1.5 rounded border border-amber-200 bg-white/80 px-2 py-1 text-[11px] font-medium text-amber-900">
-          Verification required: University/ATKT regulations are not stored as an authoritative rule database yet. Confirm with your official university circular.
+          {handoff.specialist === "UZI"
+            ? "Verification required: University/ATKT regulations are not stored as an authoritative rule database yet. Confirm with your official university circular."
+            : "Verification required: Subject context or stored study records for this check could not be fully confirmed. Verify the subject and details before relying on this summary."}
         </p>
       )}
     </div>

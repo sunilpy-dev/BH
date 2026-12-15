@@ -57,6 +57,10 @@ export const GetAgentArtifactsDataSchema = z.object({
     requested: nonEmptyString.nullable(),
     matchedSubjectId: identifierSchema.nullable(),
     matchedSubjectName: nonEmptyString.nullable(),
+    matchType: z
+      .enum(["NONE", "EXACT", "PARTIAL_UNAMBIGUOUS", "AMBIGUOUS", "UNMATCHED"])
+      .optional(),
+    ambiguousMatches: z.array(nonEmptyString).optional(),
   }),
   totalCount: nonNegativeIntSchema,
   countsByAgent: z.object({
@@ -109,6 +113,8 @@ export async function get_agent_artifacts(
           requested: subjectMatch.requested,
           matchedSubjectId: null,
           matchedSubjectName: null,
+          matchType: subjectMatch.matchType,
+          ambiguousMatches: subjectMatch.ambiguousCandidates,
         },
         totalCount: 0,
         countsByAgent: { PLUTO: 0, KABIR: 0, LILIC: 0 },
@@ -156,6 +162,8 @@ export async function get_agent_artifacts(
         requested: subjectMatch.requested,
         matchedSubjectId: subjectMatch.matchedSubject?.subjectId ?? null,
         matchedSubjectName: subjectMatch.matchedSubject?.subjectName ?? null,
+        matchType: subjectMatch.matchType,
+        ambiguousMatches: subjectMatch.ambiguousCandidates,
       },
       totalCount: artifacts.length,
       countsByAgent,

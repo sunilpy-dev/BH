@@ -34,6 +34,34 @@ export async function handleKabirSpecialist(
   }
 
   const subjectScope = resolveSpecialistSubjectScope(progressRes, ctx.subject);
+  if (subjectScope.status === "SUBJECT_AMBIGUOUS") {
+    return SpecialistHandoffOutputSchema.parse({
+      specialist: "KABIR",
+      specialistLabel: "Kabir — QBank, PYQ & VIVA IMP Specialist",
+      executed: true,
+      reason: ctx.reason,
+      studentId: ctx.studentId,
+      dataStatus: unavailableSources.length > 0 ? "PARTIAL" : "COMPLETE",
+      unavailableSources,
+      subjectMatched: false,
+      clarificationRequired: true,
+      subjectContext: null,
+      summary: `Requested subject "${subjectScope.requestedSubject}" is ambiguous (${subjectScope.ambiguousCandidates.join(", ")}); clarification required.`,
+      verifiedFacts: [
+        `Requested subject "${subjectScope.requestedSubject}" matched multiple enrolled subjects for student "${ctx.studentId}": ${subjectScope.ambiguousCandidates.join(", ")}.`,
+      ],
+      guidancePoints: [
+        `Ask the student to clarify which subject they want Kabir packs or PYQ/QBank progress for: ${subjectScope.ambiguousCandidates.join(" or ")}.`,
+      ],
+      referencedArtifacts: [],
+      artifactContentIncluded: false,
+      verificationRequired: true,
+      limitations: [
+        `Ambiguous subject "${subjectScope.requestedSubject}" (${subjectScope.ambiguousCandidates.join(", ")}) — no substitute subject or cross-subject totals were used.`,
+      ],
+    });
+  }
+
   if (subjectScope.status === "SUBJECT_NOT_FOUND") {
     return SpecialistHandoffOutputSchema.parse({
       specialist: "KABIR",
@@ -54,6 +82,7 @@ export async function handleKabirSpecialist(
         "Ask the student to clarify which enrolled subject they want Kabir packs or PYQ/QBank progress for.",
       ],
       referencedArtifacts: [],
+      artifactContentIncluded: false,
       verificationRequired: true,
       limitations: [
         `Subject "${subjectScope.requestedSubject}" was not found for this student; no substitute subject or cross-subject totals were used.`,
@@ -85,6 +114,10 @@ export async function handleKabirSpecialist(
         verifiedFacts.push(
           `${typeName} (${scopePrefix}): ${summary.completed}/${summary.total} ${summary.unit} completed (${summary.completionPercentage}%), ${summary.remaining} remaining.`
         );
+      } else {
+        verifiedFacts.push(
+          `${typeName} (${scopePrefix}): untracked (no stored progress records in database).`
+        );
       }
     }
   }
@@ -98,7 +131,7 @@ export async function handleKabirSpecialist(
       const safeTitle = sanitizeUntrustedText(pack.title);
       const safeDescription = sanitizeUntrustedText(pack.description);
       verifiedFacts.push(
-        `Existing Kabir ${pack.artifactType} "${safeTitle}" (${pack.subjectName}, saved ${pack.createdAt.slice(0, 10)}): ${safeDescription}`
+        `METADATA ONLY (full saved content not loaded in handoff): Existing Kabir ${pack.artifactType} "${safeTitle}" (${pack.subjectName}, saved ${pack.createdAt.slice(0, 10)}): ${safeDescription}`
       );
     }
   } else {
@@ -126,7 +159,7 @@ export async function handleKabirSpecialist(
       ];
 
   const limitations = [
-    "Kabir surfaces existing stored QBank/PYQ/VIVA IMP/Formula artifacts and completion counts; no new QBank was generated or persisted.",
+    "Kabir specialist handoff surfaces artifact metadata (title/description/ID) without full saved QBank/PYQ content; call get_agent_artifacts before quoting specific stored questions, and never claim newly generated practice questions are official university PYQs.",
     ...(unavailableSources.length > 0
       ? [`Unavailable data sources: ${unavailableSources.join(", ")}.`]
       : []),
@@ -163,6 +196,7 @@ export async function handleKabirSpecialist(
       subjectName: pack.subjectName,
       createdAt: pack.createdAt,
     })),
+    artifactContentIncluded: false,
     verificationRequired: unavailableSources.length > 0,
     limitations,
   });

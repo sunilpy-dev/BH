@@ -7,6 +7,12 @@ export type SpecialistSubjectScope =
       errorMessage: string;
     }
   | {
+      status: "SUBJECT_AMBIGUOUS";
+      requestedSubject: string;
+      ambiguousCandidates: string[];
+      enrolledSubjectNames: string[];
+    }
+  | {
       status: "SUBJECT_NOT_FOUND";
       requestedSubject: string;
       enrolledSubjectNames: string[];
@@ -26,7 +32,7 @@ export type SpecialistSubjectScope =
 
 /**
  * Resolves the requested subject strictly against the student's progress query result
- * without silently falling back to `subjects[0]`.
+ * without silently falling back to `subjects[0]` or resolving ambiguous fragments.
  */
 export function resolveSpecialistSubjectScope(
   progressRes: GetStudentProgressResult,
@@ -46,6 +52,18 @@ export function resolveSpecialistSubjectScope(
   if (trimmedRequest) {
     const matchedId = data.subjectFilter.matchedSubjectId;
     if (!matchedId) {
+      if (
+        data.subjectFilter.matchType === "AMBIGUOUS" &&
+        data.subjectFilter.ambiguousMatches &&
+        data.subjectFilter.ambiguousMatches.length > 1
+      ) {
+        return {
+          status: "SUBJECT_AMBIGUOUS",
+          requestedSubject: trimmedRequest,
+          ambiguousCandidates: data.subjectFilter.ambiguousMatches,
+          enrolledSubjectNames: data.subjects.map((s) => s.subjectName),
+        };
+      }
       return {
         status: "SUBJECT_NOT_FOUND",
         requestedSubject: trimmedRequest,

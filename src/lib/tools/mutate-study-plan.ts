@@ -10,7 +10,10 @@ import {
   TaskPrioritySchema,
   TaskSourceSchema,
   TaskStatusSchema,
+  type AgentArtifact,
+  type ModulePerformance,
   type StudyTask,
+  type Subject,
 } from "@/lib/schemas";
 import {
   createToolResultSchema,
@@ -84,6 +87,16 @@ const ScheduleRevisionOutputDataSchema = z.object({
   mutated: z.literal(true),
   alreadyExisted: z.boolean(),
   message: nonEmptyString,
+  schedulingMetadata: z
+    .object({
+      timetableChecked: z.literal(false),
+      defaultStartTimeApplied: z.boolean(),
+      resolvedStartTime: nonEmptyString,
+      existingTasksOnSameDate: z.number().int().nonnegative(),
+      overlappingTaskTitles: z.array(nonEmptyString),
+      note: nonEmptyString,
+    })
+    .optional(),
   task: z.object({
     taskId: identifierSchema,
     studentId: identifierSchema,
@@ -186,6 +199,303 @@ export const MutateStudyPlanOutputSchema = createToolResultSchema(
 );
 
 export type MutateStudyPlanResult = ToolResult<MutateStudyPlanData>;
+
+export interface ResolveStartQuizParams {
+  studentId: string;
+  subject: Subject;
+  moduleNumber?: number;
+  topicName?: string;
+  modulePerformances: ModulePerformance[];
+  kabirQBankArtifacts: AgentArtifact[];
+}
+
+export type ResolveStartQuizOutcome =
+  | {
+      ok: true;
+      data: z.infer<typeof StartQuizOutputDataSchema>;
+    }
+  | {
+      ok: false;
+      code: "NOT_FOUND" | "VALIDATION_ERROR";
+      message: string;
+    };
+
+function matchesTopicQuery(
+  perf: ModulePerformance,
+  normalizedQuery: string
+): boolean {
+  const topic = perf.topicName.toLowerCase();
+  const mod = perf.moduleName.toLowerCase();
+  if (topic === normalizedQuery || mod === normalizedQuery) {
+    return true;
+  }
+  if (normalizedQuery.length >= 3) {
+    return topic.includes(normalizedQuery) || mod.includes(normalizedQuery);
+  }
+  return false;
+}
+
+function findMatchingQBankArtifact(
+  artifacts: AgentArtifact[],
+  moduleNumber: number | null,
+  topicName: string | null
+): AgentArtifact | null {
+  if (artifacts.length === 0) {
+    return null;
+  }
+
+  if (moduleNumber === null && !topicName) {
+    return artifacts.find((art) => !art.module) ?? null;
+  }
+
+  const normalizedTopic = topicName?.trim().toLowerCase() ?? null;
+  const modulePattern =
+    moduleNumber !== null ? new RegExp(`\\bmodule\\s*${moduleNumber}\\b`, "i") : null;
+
+  for (const art of artifacts) {
+    const haystack = [
+      art.title,
+      art.description,
+      art.module ?? "",
+      ...(art.tags ?? []),
+    ]
+      .join(" ")
+      .toLowerCase();
+
+    const moduleMatched =
+      modulePattern !== null && art.module ? modulePattern.test(art.module) : false;
+    const topicMatched =
+      normalizedTopic !== null &&
+      normalizedTopic.length >= 3 &&
+      haystack.includes(normalizedTopic);
+
+    if (moduleMatched || topicMatched) {
+      return art;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Pure deterministic module/topic & QBank resolution for START_QUIZ.
+ * Rejects invalid moduleNumbers, mismatched module+topic pairs, and ambiguous/missing topics
+ * without substituting modules[0] or cross-module QBanks.
+ */
+export function resolveStartQuizSelection({
+  studentId,
+  subject,
+  moduleNumber: requestedModuleNumber,
+  topicName: requestedTopicName,
+  modulePerformances,
+  kabirQBankArtifacts,
+}: ResolveStartQuizParams): ResolveStartQuizOutcome {
+  const trimmedTopic = requestedTopicName?.trim() || undefined;
+  let selectedPerf: ModulePerformance | null = null;
+
+  if (requestedModuleNumber !== undefined) {
+    const byModule = modulePerformances.find(
+      (p) => p.moduleNumber === requestedModuleNumber
+    );
+    if (!byModule) {
+      return {
+        ok: false,
+        code: "NOT_FOUND",
+        message: `Module ${requestedModuleNumber} was not found for ${subject.subjectName} (${subject.subjectId}).`,
+      };
+    }
+
+    if (trimmedTopic) {
+      const normalizedTopic = trimmedTopic.toLowerCase();
+      if (!matchesTopicQuery(byModule, normalizedTopic)) {
+        return {
+          ok: false,
+          code: "VALIDATION_ERROR",
+          message: `Topic "${trimmedTopic}" does not match Module ${requestedModuleNumber} (${byModule.moduleName} — ${byModule.topicName}) in ${subject.subjectName}.`,
+        };
+      }
+    }
+
+    selectedPerf = byModule;
+  } else if (trimmedTopic) {
+    const normalizedTopic = trimmedTopic.toLowerCase();
+    const matches = modulePerformances.filter((p) =>
+      matchesTopicQuery(p, normalizedTopic)
+    );
+
+    if (matches.length === 0) {
+      return {
+        ok: false,
+        code: "NOT_FOUND",
+        message: `No module or topic matching "${trimmedTopic}" was found in ${subject.subjectName}.`,
+      };
+    }
+
+    if (matches.length > 1) {
+      const exactMatches = matches.filter(
+        (p) =>
+          p.topicName.toLowerCase() === normalizedTopic ||
+          p.moduleName.toLowerCase() === normalizedTopic
+      );
+      if (exactMatches.length === 1) {
+        selectedPerf = exactMatches[0];
+      } else {
+        return {
+          ok: false,
+          code: "VALIDATION_ERROR",
+          message: `Topic "${trimmedTopic}" matched multiple modules in ${subject.subjectName} (${matches
+            .map((m) => `Module ${m.moduleNumber}: ${m.topicName}`)
+            .join(", ")}). Please specify moduleNumber.`,
+        };
+      }
+    } else {
+      selectedPerf = matches[0];
+    }
+  }
+
+  const resolvedModuleNumber =
+    requestedModuleNumber ?? selectedPerf?.moduleNumber ?? null;
+  const resolvedModuleName = selectedPerf?.moduleName ?? null;
+  const resolvedTopicName = selectedPerf?.topicName ?? trimmedTopic ?? null;
+
+  const matchedQBank = findMatchingQBankArtifact(
+    kabirQBankArtifacts,
+    resolvedModuleNumber,
+    resolvedTopicName
+  );
+
+  const labelParts = [subject.subjectName];
+  if (resolvedModuleNumber !== null) {
+    labelParts.push(`Module ${resolvedModuleNumber}`);
+  }
+  if (resolvedTopicName) {
+    labelParts.push(resolvedTopicName);
+  }
+
+  return {
+    ok: true,
+    data: {
+      actionType: "START_QUIZ",
+      mutated: false,
+      executed: false,
+      card: {
+        label: `Start Practice Quiz: ${labelParts.join(" — ")}`,
+        studentId,
+        subjectId: subject.subjectId,
+        subjectName: subject.subjectName,
+        moduleNumber: resolvedModuleNumber,
+        moduleName: resolvedModuleName,
+        topicName: resolvedTopicName,
+        linkedQBankArtifactId: matchedQBank?.artifactId ?? null,
+        linkedQBankTitle: matchedQBank?.title ?? null,
+        note: "Quiz Action Card prepared from stored subject/module records; interactive quiz runner is not executed automatically.",
+      },
+    },
+  };
+}
+
+function parseTimeToMinutes(hhmm: string): number | null {
+  const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(hhmm.trim());
+  if (!match) {
+    return null;
+  }
+  return Number(match[1]) * 60 + Number(match[2]);
+}
+
+export interface EvaluateScheduleContextParams {
+  taskId: string;
+  rawScheduledDate: Date | string;
+  scheduledDate: Date;
+  requestedStartTime?: string;
+  durationMinutes: number;
+  sameDayTasks: StudyTask[];
+  alreadyExisted: boolean;
+}
+
+/**
+ * Evaluates default-time usage, existing same-day task overlaps, and non-availability of
+ * college timetable data for SCHEDULE_REVISION without fabricating free/busy guarantees.
+ */
+export function evaluateScheduleContext({
+  taskId,
+  rawScheduledDate,
+  scheduledDate,
+  requestedStartTime,
+  durationMinutes,
+  sameDayTasks,
+  alreadyExisted,
+}: EvaluateScheduleContextParams) {
+  const isDateOnlyString =
+    typeof rawScheduledDate === "string" &&
+    /^\d{4}-\d{2}-\d{2}$/.test(rawScheduledDate.trim());
+  const defaultStartTimeApplied = isDateOnlyString && !requestedStartTime;
+
+  const resolvedStartTime =
+    requestedStartTime ??
+    `${String(scheduledDate.getHours()).padStart(2, "0")}:${String(
+      scheduledDate.getMinutes()
+    ).padStart(2, "0")}`;
+
+  const candidateStartMin = parseTimeToMinutes(resolvedStartTime);
+  const candidateEndMin =
+    candidateStartMin !== null ? candidateStartMin + durationMinutes : null;
+
+  const activeOtherTasks = sameDayTasks.filter(
+    (t) => t.taskId !== taskId && t.status !== "COMPLETED"
+  );
+
+  const overlappingTaskTitles: string[] = [];
+  for (const other of activeOtherTasks) {
+    const otherTime =
+      other.startTime ??
+      `${String(other.scheduledDate.getHours()).padStart(2, "0")}:${String(
+        other.scheduledDate.getMinutes()
+      ).padStart(2, "0")}`;
+    const otherStart = parseTimeToMinutes(otherTime);
+    if (
+      candidateStartMin !== null &&
+      candidateEndMin !== null &&
+      otherStart !== null
+    ) {
+      const otherEnd = otherStart + other.durationMinutes;
+      if (candidateStartMin < otherEnd && otherStart < candidateEndMin) {
+        overlappingTaskTitles.push(other.title);
+      }
+    }
+  }
+
+  const notes: string[] = [
+    "College timetable and personal free/busy availability are not stored in MongoDB.",
+  ];
+  if (defaultStartTimeApplied) {
+    notes.push("Default 18:00 local time was used because startTime was omitted.");
+  }
+  if (overlappingTaskTitles.length > 0) {
+    notes.push(
+      `Time overlaps existing scheduled task(s): ${overlappingTaskTitles.join(", ")}.`
+    );
+  } else if (activeOtherTasks.length > 0) {
+    notes.push(
+      `${activeOtherTasks.length} other study task(s) are already scheduled on this date.`
+    );
+  }
+
+  const baseMessage = alreadyExisted
+    ? "Matching revision task already exists in the study plan; avoided creating a duplicate."
+    : "Revision task added to the persisted study plan.";
+
+  return {
+    message: `${baseMessage} (${notes.join(" ")})`,
+    schedulingMetadata: {
+      timetableChecked: false as const,
+      defaultStartTimeApplied,
+      resolvedStartTime,
+      existingTasksOnSameDate: activeOtherTasks.length,
+      overlappingTaskTitles,
+      note: notes.join(" "),
+    },
+  };
+}
 
 function parseScheduledDate(
   rawDate: Date | string,
@@ -353,6 +663,25 @@ export async function mutate_study_plan_or_recommend_action(
           updatedAt: now,
         });
 
+        const dayStart = new Date(
+          scheduledDate.getFullYear(),
+          scheduledDate.getMonth(),
+          scheduledDate.getDate(),
+          0,
+          0,
+          0,
+          0
+        );
+        const dayEnd = new Date(
+          scheduledDate.getFullYear(),
+          scheduledDate.getMonth(),
+          scheduledDate.getDate(),
+          23,
+          59,
+          59,
+          999
+        );
+
         const tasksCol = db.collection(COLLECTION_NAMES.STUDY_TASKS);
         const upsertResult = await tasksCol.updateOne(
           { taskId },
@@ -361,7 +690,16 @@ export async function mutate_study_plan_or_recommend_action(
         );
 
         const alreadyExisted = upsertResult.upsertedCount === 0;
-        const storedRaw = await tasksCol.findOne({ taskId });
+        const [storedRaw, sameDayRaw] = await Promise.all([
+          tasksCol.findOne({ taskId }),
+          tasksCol
+            .find({
+              studentId,
+              scheduledDate: { $gte: dayStart, $lte: dayEnd },
+            })
+            .toArray(),
+        ]);
+
         if (!storedRaw) {
           return toolFailure(
             "DATABASE_ERROR",
@@ -370,14 +708,23 @@ export async function mutate_study_plan_or_recommend_action(
         }
 
         const storedTask = StudyTaskSchema.parse(storedRaw);
+        const sameDayTasks = sameDayRaw.map((doc) => StudyTaskSchema.parse(doc));
+        const scheduleEval = evaluateScheduleContext({
+          taskId,
+          rawScheduledDate: action.scheduledDate,
+          scheduledDate,
+          requestedStartTime: action.startTime,
+          durationMinutes: action.durationMinutes,
+          sameDayTasks,
+          alreadyExisted,
+        });
 
         return toolSuccess(MutateStudyPlanOutputSchema, {
           actionType: "SCHEDULE_REVISION",
           mutated: true,
           alreadyExisted,
-          message: alreadyExisted
-            ? "Matching revision task already exists in the study plan; avoided creating a duplicate."
-            : "Revision task added to the persisted study plan.",
+          message: scheduleEval.message,
+          schedulingMetadata: scheduleEval.schedulingMetadata,
           task: toTaskSummary(storedTask),
         });
       }
@@ -497,68 +844,48 @@ export async function mutate_study_plan_or_recommend_action(
           );
         }
 
-        const modulePerfFilter: {
-          studentId: string;
-          subjectId: string;
-          moduleNumber?: number;
-        } = {
+        const [rawPerfs, rawQBanks] = await Promise.all([
+          db
+            .collection(COLLECTION_NAMES.MODULE_PERFORMANCE)
+            .find({
+              studentId,
+              subjectId: subject.subjectId,
+            })
+            .sort({ moduleNumber: 1 })
+            .toArray(),
+          db
+            .collection(COLLECTION_NAMES.AGENT_ARTIFACTS)
+            .find({
+              studentId,
+              subjectId: subject.subjectId,
+              agentType: "KABIR",
+              artifactType: "QBANK",
+            })
+            .sort({ createdAt: -1 })
+            .toArray(),
+        ]);
+
+        const modulePerformances = rawPerfs.map((doc) =>
+          ModulePerformanceSchema.parse(doc)
+        );
+        const kabirQBankArtifacts = rawQBanks.map((doc) =>
+          AgentArtifactSchema.parse(doc)
+        );
+
+        const quizOutcome = resolveStartQuizSelection({
           studentId,
-          subjectId: subject.subjectId,
-        };
-        if (action.moduleNumber !== undefined) {
-          modulePerfFilter.moduleNumber = action.moduleNumber;
-        }
-
-        const rawPerf = await db
-          .collection(COLLECTION_NAMES.MODULE_PERFORMANCE)
-          .findOne(modulePerfFilter);
-
-        const parsedPerf = rawPerf
-          ? ModulePerformanceSchema.parse(rawPerf)
-          : null;
-
-        const rawQBank = await db
-          .collection(COLLECTION_NAMES.AGENT_ARTIFACTS)
-          .findOne({
-            studentId,
-            subjectId: subject.subjectId,
-            agentType: "KABIR",
-            artifactType: "QBANK",
-          });
-        const parsedQBank = rawQBank
-          ? AgentArtifactSchema.parse(rawQBank)
-          : null;
-
-        const moduleNumber =
-          action.moduleNumber ?? parsedPerf?.moduleNumber ?? null;
-        const moduleName = parsedPerf?.moduleName ?? null;
-        const topicName = action.topicName ?? parsedPerf?.topicName ?? null;
-
-        const labelParts = [subject.subjectName];
-        if (moduleNumber !== null) {
-          labelParts.push(`Module ${moduleNumber}`);
-        }
-        if (topicName) {
-          labelParts.push(topicName);
-        }
-
-        return toolSuccess(MutateStudyPlanOutputSchema, {
-          actionType: "START_QUIZ",
-          mutated: false,
-          executed: false,
-          card: {
-            label: `Start Practice Quiz: ${labelParts.join(" — ")}`,
-            studentId,
-            subjectId: subject.subjectId,
-            subjectName: subject.subjectName,
-            moduleNumber,
-            moduleName,
-            topicName,
-            linkedQBankArtifactId: parsedQBank?.artifactId ?? null,
-            linkedQBankTitle: parsedQBank?.title ?? null,
-            note: "Quiz Action Card prepared from stored subject/module records; interactive quiz runner belongs to UI integration.",
-          },
+          subject,
+          moduleNumber: action.moduleNumber,
+          topicName: action.topicName,
+          modulePerformances,
+          kabirQBankArtifacts,
         });
+
+        if (!quizOutcome.ok) {
+          return toolFailure(quizOutcome.code, quizOutcome.message);
+        }
+
+        return toolSuccess(MutateStudyPlanOutputSchema, quizOutcome.data);
       }
 
       case "ASK_UZI_RULE": {

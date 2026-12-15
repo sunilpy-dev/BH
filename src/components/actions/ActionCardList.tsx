@@ -274,6 +274,10 @@ export function ActionCardList({
                   {card.handoffRequest.university} · Sem{" "}
                   {card.handoffRequest.semester} ({card.handoffRequest.status})
                 </p>
+                <p className="mt-1 text-[11px] text-amber-800">
+                  Prepares a structured handoff request only — university
+                  circulars and ATKT rules are not verified automatically.
+                </p>
               </div>
 
               <div className="mt-3">
@@ -284,8 +288,8 @@ export function ActionCardList({
                   className="w-full rounded-md border border-amber-600 bg-white px-2.5 py-1.5 text-xs font-medium text-amber-900 transition-colors hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-600"
                 >
                   {isPending
-                    ? "Logging handoff request..."
-                    : "Validate Uzi Handoff Request"}
+                    ? "Preparing Uzi handoff request..."
+                    : "Prepare Uzi Handoff Request"}
                 </button>
                 {feedback && (
                   <p

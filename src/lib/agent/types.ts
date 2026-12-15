@@ -90,6 +90,7 @@ export const SpecialistHandoffOutputSchema = z.object({
   verifiedFacts: z.array(nonEmptyString),
   guidancePoints: z.array(nonEmptyString),
   referencedArtifacts: z.array(SpecialistArtifactRefSchema),
+  artifactContentIncluded: z.boolean().default(false),
   authoritativeRuleVerified: z.boolean().optional(),
   verificationRequired: z.boolean(),
   newNoteSaved: z.boolean().optional(),

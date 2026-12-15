@@ -9,6 +9,8 @@ import {
   nonNegativeNumberSchema,
   percentageSchema,
   type MaterialProgress,
+  type Student,
+  type Subject,
 } from "@/lib/schemas";
 import {
   createToolResultSchema,
@@ -40,6 +42,7 @@ const MaterialTypeSummarySchema = z.object({
   remaining: nonNegativeIntSchema,
   completionPercentage: percentageSchema,
   recordCount: nonNegativeIntSchema,
+  trackingStatus: z.enum(["TRACKED", "UNTRACKED"]).optional(),
 });
 
 const MaterialItemDetailSchema = z.object({
@@ -62,6 +65,8 @@ const SubjectProgressSchema = z.object({
   examType: nonEmptyString,
   examDate: z.string().nullable(),
   averageCompletionPercentage: percentageSchema,
+  hasProgressRecords: z.boolean().optional(),
+  progressStatus: z.enum(["TRACKED", "UNTRACKED"]).optional(),
   materials: z.array(MaterialItemDetailSchema),
 });
 
@@ -80,6 +85,10 @@ export const GetStudentProgressDataSchema = z.object({
     requested: nonEmptyString.nullable(),
     matchedSubjectId: identifierSchema.nullable(),
     matchedSubjectName: nonEmptyString.nullable(),
+    matchType: z
+      .enum(["NONE", "EXACT", "PARTIAL_UNAMBIGUOUS", "AMBIGUOUS", "UNMATCHED"])
+      .optional(),
+    ambiguousMatches: z.array(nonEmptyString).optional(),
   }),
   readingHoursVsTarget: z.object({
     dailyTargetHours: nonNegativeNumberSchema,
@@ -96,6 +105,7 @@ export const GetStudentProgressDataSchema = z.object({
     itemsCompleted: nonNegativeIntSchema,
     itemsTotal: nonNegativeIntSchema,
     itemsRemaining: nonNegativeIntSchema,
+    trackingStatus: z.enum(["TRACKED", "PARTIAL", "UNTRACKED"]).optional(),
   }),
   byMaterialType: z.array(MaterialTypeSummarySchema),
   subjects: z.array(SubjectProgressSchema),
@@ -147,6 +157,188 @@ function summarizeMaterialType(
     remaining,
     completionPercentage,
     recordCount: matching.length,
+    trackingStatus: (matching.length === 0 ? "UNTRACKED" : "TRACKED") as
+      | "TRACKED"
+      | "UNTRACKED",
+  };
+}
+
+export interface BuildStudentProgressParams {
+  student: Student;
+  subjectMatch: ReturnType<typeof matchStudentSubject>;
+  enrolledSubjects: Subject[];
+  progressRecords: MaterialProgress[];
+}
+
+/**
+ * Pure deterministic builder for get_student_progress output.
+ * Distinguishes confirmed 0% tracked records from untracked/missing progress records
+ * and surfaces explicit ambiguous/unmatched subject filter metadata.
+ */
+export function buildStudentProgressData({
+  student,
+  subjectMatch,
+  enrolledSubjects,
+  progressRecords,
+}: BuildStudentProgressParams): GetStudentProgressData {
+  const baseStudent = {
+    studentId: student.studentId,
+    name: student.name,
+    semester: student.semester,
+    university: student.university,
+    course: student.course,
+    personaLabel: student.personaLabel,
+    dailyStudyTargetHours: student.dailyStudyTargetHours,
+    currentStreak: student.currentStreak,
+  };
+
+  const readingHoursVsTarget = {
+    dailyTargetHours: student.dailyStudyTargetHours,
+    actualReadingHours: null,
+    status: "UNAVAILABLE" as const,
+    note: "Actual daily reading-hour logs are not stored in the database; dailyStudyTargetHours reflects the student's configured target only.",
+  };
+
+  if (subjectMatch.requested && !subjectMatch.matchedSubject) {
+    return {
+      student: baseStudent,
+      subjectFilter: {
+        requested: subjectMatch.requested,
+        matchedSubjectId: null,
+        matchedSubjectName: null,
+        matchType: subjectMatch.matchType,
+        ambiguousMatches: subjectMatch.ambiguousCandidates,
+      },
+      readingHoursVsTarget,
+      overallSummary: {
+        totalMaterialRecords: 0,
+        averageCompletionPercentage: 0,
+        pagesCompleted: 0,
+        pagesTotal: 0,
+        pagesRemaining: 0,
+        itemsCompleted: 0,
+        itemsTotal: 0,
+        itemsRemaining: 0,
+        trackingStatus: "UNTRACKED",
+      },
+      byMaterialType: (
+        ["BH_NOTES", "PYQ", "VIVA_IMP", "QBANK"] as const
+      ).map((mt) => summarizeMaterialType([], mt)),
+      subjects: [],
+    };
+  }
+
+  const targetSubjects = subjectMatch.matchedSubject
+    ? [subjectMatch.matchedSubject]
+    : enrolledSubjects;
+
+  let pagesCompleted = 0;
+  let pagesTotal = 0;
+  let pagesRemaining = 0;
+  let itemsCompleted = 0;
+  let itemsTotal = 0;
+  let itemsRemaining = 0;
+
+  for (const rec of progressRecords) {
+    if (rec.totalPages !== undefined && rec.completedPages !== undefined) {
+      pagesTotal += rec.totalPages;
+      pagesCompleted += rec.completedPages;
+      pagesRemaining += rec.remainingCount;
+    } else if (
+      rec.totalItems !== undefined &&
+      rec.completedItems !== undefined
+    ) {
+      itemsTotal += rec.totalItems;
+      itemsCompleted += rec.completedItems;
+      itemsRemaining += rec.remainingCount;
+    }
+  }
+
+  const averageCompletionPercentage =
+    progressRecords.length === 0
+      ? 0
+      : Math.round(
+          progressRecords.reduce(
+            (acc, item) => acc + item.completionPercentage,
+            0
+          ) / progressRecords.length
+        );
+
+  const byMaterialType = (
+    ["BH_NOTES", "PYQ", "VIVA_IMP", "QBANK"] as const
+  ).map((mt) => summarizeMaterialType(progressRecords, mt));
+
+  const subjects = targetSubjects.map((subj) => {
+    const subjMaterials = progressRecords.filter(
+      (rec) => rec.subjectId === subj.subjectId
+    );
+    const subjAverage =
+      subjMaterials.length === 0
+        ? 0
+        : Math.round(
+            subjMaterials.reduce(
+              (acc, item) => acc + item.completionPercentage,
+              0
+            ) / subjMaterials.length
+          );
+    const hasProgressRecords = subjMaterials.length > 0;
+
+    return {
+      subjectId: subj.subjectId,
+      subjectName: subj.subjectName,
+      subjectCode: subj.subjectCode,
+      examType: subj.examType,
+      examDate: subj.examDate ? subj.examDate.toISOString() : null,
+      averageCompletionPercentage: subjAverage,
+      hasProgressRecords,
+      progressStatus: (hasProgressRecords ? "TRACKED" : "UNTRACKED") as
+        | "TRACKED"
+        | "UNTRACKED",
+      materials: subjMaterials.map((rec) => ({
+        materialType: rec.materialType,
+        materialName: rec.materialName,
+        module: rec.module,
+        totalPages: rec.totalPages,
+        completedPages: rec.completedPages,
+        totalItems: rec.totalItems,
+        completedItems: rec.completedItems,
+        completionPercentage: rec.completionPercentage,
+        remainingCount: rec.remainingCount,
+        updatedAt: rec.updatedAt.toISOString(),
+      })),
+    };
+  });
+
+  const trackingStatus: "TRACKED" | "PARTIAL" | "UNTRACKED" =
+    progressRecords.length === 0
+      ? "UNTRACKED"
+      : subjects.some((s) => !s.hasProgressRecords)
+        ? "PARTIAL"
+        : "TRACKED";
+
+  return {
+    student: baseStudent,
+    subjectFilter: {
+      requested: subjectMatch.requested,
+      matchedSubjectId: subjectMatch.matchedSubject?.subjectId ?? null,
+      matchedSubjectName: subjectMatch.matchedSubject?.subjectName ?? null,
+      matchType: subjectMatch.matchType,
+      ambiguousMatches: subjectMatch.ambiguousCandidates,
+    },
+    readingHoursVsTarget,
+    overallSummary: {
+      totalMaterialRecords: progressRecords.length,
+      averageCompletionPercentage,
+      pagesCompleted,
+      pagesTotal,
+      pagesRemaining,
+      itemsCompleted,
+      itemsTotal,
+      itemsRemaining,
+      trackingStatus,
+    },
+    byMaterialType,
+    subjects,
   };
 }
 
@@ -178,43 +370,15 @@ export async function get_student_progress(
     const subjectMatch = matchStudentSubject(enrolledSubjects, subject);
 
     if (subjectMatch.requested && !subjectMatch.matchedSubject) {
-      return toolSuccess(GetStudentProgressOutputSchema, {
-        student: {
-          studentId: student.studentId,
-          name: student.name,
-          semester: student.semester,
-          university: student.university,
-          course: student.course,
-          personaLabel: student.personaLabel,
-          dailyStudyTargetHours: student.dailyStudyTargetHours,
-          currentStreak: student.currentStreak,
-        },
-        subjectFilter: {
-          requested: subjectMatch.requested,
-          matchedSubjectId: null,
-          matchedSubjectName: null,
-        },
-        readingHoursVsTarget: {
-          dailyTargetHours: student.dailyStudyTargetHours,
-          actualReadingHours: null,
-          status: "UNAVAILABLE",
-          note: "Actual daily reading-hour logs are not stored in the database; dailyStudyTargetHours reflects the student's configured target only.",
-        },
-        overallSummary: {
-          totalMaterialRecords: 0,
-          averageCompletionPercentage: 0,
-          pagesCompleted: 0,
-          pagesTotal: 0,
-          pagesRemaining: 0,
-          itemsCompleted: 0,
-          itemsTotal: 0,
-          itemsRemaining: 0,
-        },
-        byMaterialType: (
-          ["BH_NOTES", "PYQ", "VIVA_IMP", "QBANK"] as const
-        ).map((mt) => summarizeMaterialType([], mt)),
-        subjects: [],
-      });
+      return toolSuccess(
+        GetStudentProgressOutputSchema,
+        buildStudentProgressData({
+          student,
+          subjectMatch,
+          enrolledSubjects,
+          progressRecords: [],
+        })
+      );
     }
 
     const filter: { studentId: string; subjectId?: string } = { studentId };
@@ -232,117 +396,15 @@ export async function get_student_progress(
       MaterialProgressSchema.parse(doc)
     );
 
-    const targetSubjects = subjectMatch.matchedSubject
-      ? [subjectMatch.matchedSubject]
-      : enrolledSubjects;
-
-    let pagesCompleted = 0;
-    let pagesTotal = 0;
-    let pagesRemaining = 0;
-    let itemsCompleted = 0;
-    let itemsTotal = 0;
-    let itemsRemaining = 0;
-
-    for (const rec of progressRecords) {
-      if (rec.totalPages !== undefined && rec.completedPages !== undefined) {
-        pagesTotal += rec.totalPages;
-        pagesCompleted += rec.completedPages;
-        pagesRemaining += rec.remainingCount;
-      } else if (
-        rec.totalItems !== undefined &&
-        rec.completedItems !== undefined
-      ) {
-        itemsTotal += rec.totalItems;
-        itemsCompleted += rec.completedItems;
-        itemsRemaining += rec.remainingCount;
-      }
-    }
-
-    const averageCompletionPercentage =
-      progressRecords.length === 0
-        ? 0
-        : Math.round(
-            progressRecords.reduce(
-              (acc, item) => acc + item.completionPercentage,
-              0
-            ) / progressRecords.length
-          );
-
-    const byMaterialType = (
-      ["BH_NOTES", "PYQ", "VIVA_IMP", "QBANK"] as const
-    ).map((mt) => summarizeMaterialType(progressRecords, mt));
-
-    const subjects = targetSubjects.map((subj) => {
-      const subjMaterials = progressRecords.filter(
-        (rec) => rec.subjectId === subj.subjectId
-      );
-      const subjAverage =
-        subjMaterials.length === 0
-          ? 0
-          : Math.round(
-              subjMaterials.reduce(
-                (acc, item) => acc + item.completionPercentage,
-                0
-              ) / subjMaterials.length
-            );
-
-      return {
-        subjectId: subj.subjectId,
-        subjectName: subj.subjectName,
-        subjectCode: subj.subjectCode,
-        examType: subj.examType,
-        examDate: subj.examDate ? subj.examDate.toISOString() : null,
-        averageCompletionPercentage: subjAverage,
-        materials: subjMaterials.map((rec) => ({
-          materialType: rec.materialType,
-          materialName: rec.materialName,
-          module: rec.module,
-          totalPages: rec.totalPages,
-          completedPages: rec.completedPages,
-          totalItems: rec.totalItems,
-          completedItems: rec.completedItems,
-          completionPercentage: rec.completionPercentage,
-          remainingCount: rec.remainingCount,
-          updatedAt: rec.updatedAt.toISOString(),
-        })),
-      };
-    });
-
-    return toolSuccess(GetStudentProgressOutputSchema, {
-      student: {
-        studentId: student.studentId,
-        name: student.name,
-        semester: student.semester,
-        university: student.university,
-        course: student.course,
-        personaLabel: student.personaLabel,
-        dailyStudyTargetHours: student.dailyStudyTargetHours,
-        currentStreak: student.currentStreak,
-      },
-      subjectFilter: {
-        requested: subjectMatch.requested,
-        matchedSubjectId: subjectMatch.matchedSubject?.subjectId ?? null,
-        matchedSubjectName: subjectMatch.matchedSubject?.subjectName ?? null,
-      },
-      readingHoursVsTarget: {
-        dailyTargetHours: student.dailyStudyTargetHours,
-        actualReadingHours: null,
-        status: "UNAVAILABLE",
-        note: "Actual daily reading-hour logs are not stored in the database; dailyStudyTargetHours reflects the student's configured target only.",
-      },
-      overallSummary: {
-        totalMaterialRecords: progressRecords.length,
-        averageCompletionPercentage,
-        pagesCompleted,
-        pagesTotal,
-        pagesRemaining,
-        itemsCompleted,
-        itemsTotal,
-        itemsRemaining,
-      },
-      byMaterialType,
-      subjects,
-    });
+    return toolSuccess(
+      GetStudentProgressOutputSchema,
+      buildStudentProgressData({
+        student,
+        subjectMatch,
+        enrolledSubjects,
+        progressRecords,
+      })
+    );
   } catch (error: unknown) {
     return mapSafeToolError(
       error,
