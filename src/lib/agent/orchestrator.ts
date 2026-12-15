@@ -40,7 +40,7 @@ import { executeWithModelFallback } from "./fallback";
 import {
   DEFAULT_FIRST_CHUNK_TIMEOUT_MS,
   DEFAULT_MODEL_TIMEOUT_MS,
-  resolveOpenRouterModels,
+  resolveGeminiModels,
 } from "./model-provider";
 import {
   buildBhaiSystemPrompt,
@@ -157,7 +157,7 @@ export type PrepareContextResult =
     };
 
 /**
- * Validates student existence, conversation history, and OpenRouter/mock model readiness before streaming starts.
+ * Validates student existence, conversation history, and Gemini/mock model readiness before streaming starts.
  */
 export async function prepareOrchestrationContext(
   request: BhaiChatRequest,
@@ -194,7 +194,7 @@ export async function prepareOrchestrationContext(
   let fallbackModelId = overrides?.fallbackModelId;
 
   if (!primaryModel || !fallbackModel) {
-    const resolved = resolveOpenRouterModels();
+    const resolved = resolveGeminiModels();
     if (!resolved.ok) {
       return {
         ok: false,
@@ -298,6 +298,7 @@ export function runBhaiOrchestrationStream(
       const textPartId = `text-${turnId}`;
       let lastUsage: LanguageModelUsage | null = null;
       let lastProviderMetadata: ProviderMetadata | null = null;
+      let lastResponseId: string | null = null;
 
       writer.write({ type: "start", messageId: turnId });
 
@@ -652,7 +653,14 @@ export function runBhaiOrchestrationStream(
         fallbackModelId: context.fallbackModelId,
         timeoutMs: context.timeoutMs,
         parentAbortSignal: abortSignal,
-        onAttemptStart: ({ phase, modelId, fallbackTriggered }) => {
+        onAttemptStart: ({
+          phase,
+          modelId,
+          fallbackTriggered,
+          primaryErrorCategory,
+          primaryErrorSummary,
+          primaryLatencyMs,
+        }) => {
           currentPhase = phase;
           writer.write({
             type: "data-model-status",
@@ -664,6 +672,9 @@ export function runBhaiOrchestrationStream(
                 phase === "primary"
                   ? `Running orchestration with ${modelId}`
                   : `Primary model unavailable; switched to fallback ${modelId}`,
+              ...(primaryErrorCategory ? { primaryErrorCategory } : {}),
+              ...(primaryErrorSummary ? { primaryErrorSummary } : {}),
+              ...(primaryLatencyMs !== undefined ? { primaryLatencyMs } : {}),
             },
           });
         },
@@ -731,6 +742,9 @@ export function runBhaiOrchestrationStream(
               if (part.providerMetadata) {
                 lastProviderMetadata = part.providerMetadata;
               }
+              if (part.response?.id) {
+                lastResponseId = part.response.id;
+              }
             } else if (part.type === "finish") {
               lastUsage = part.totalUsage;
             }
@@ -748,6 +762,7 @@ export function runBhaiOrchestrationStream(
           return {
             usage: lastUsage,
             providerMetadata: lastProviderMetadata,
+            responseId: lastResponseId,
           };
         },
       });
@@ -779,7 +794,11 @@ export function runBhaiOrchestrationStream(
           totalLatencyMs,
           usage: fallbackOutcome.value.usage,
           providerMetadata: fallbackOutcome.value.providerMetadata,
+          responseId: fallbackOutcome.value.responseId,
           fallbackTriggered: fallbackOutcome.fallbackTriggered,
+          primaryErrorCategory: fallbackOutcome.primaryErrorCategory,
+          primaryErrorSummary: fallbackOutcome.primaryErrorSummary,
+          primaryLatencyMs: fallbackOutcome.primaryLatencyMs,
           status: "success",
         });
 
@@ -800,11 +819,21 @@ export function runBhaiOrchestrationStream(
               specialistHandoffs: trace.specialistHandoffs,
               primaryModel: trace.primaryModel,
               successfulModel: trace.successfulModel,
+              providerRequestId: trace.providerRequestId,
               totalLatencyMs: trace.totalLatencyMs,
               tokenUsage: trace.tokenUsage,
               estimatedCostUsd: trace.estimatedCostUsd,
               costStatus: trace.costStatus,
               fallbackTriggered: trace.fallbackTriggered,
+              ...(trace.primaryErrorCategory
+                ? { primaryErrorCategory: trace.primaryErrorCategory }
+                : {}),
+              ...(trace.primaryErrorSummary
+                ? { primaryErrorSummary: trace.primaryErrorSummary }
+                : {}),
+              ...(trace.primaryLatencyMs !== undefined
+                ? { primaryLatencyMs: trace.primaryLatencyMs }
+                : {}),
               status: trace.status,
               createdAt: trace.createdAt.toISOString(),
             },
@@ -839,9 +868,13 @@ export function runBhaiOrchestrationStream(
         primaryModel: context.primaryModelId,
         successfulModel: null,
         totalLatencyMs,
-        usage: lastUsage,
-        providerMetadata: lastProviderMetadata,
+        usage: assistantText.length > 0 ? lastUsage : null,
+        providerMetadata: assistantText.length > 0 ? lastProviderMetadata : null,
+        responseId: assistantText.length > 0 ? lastResponseId : null,
         fallbackTriggered: fallbackOutcome.fallbackTriggered,
+        primaryErrorCategory: fallbackOutcome.primaryErrorCategory,
+        primaryErrorSummary: fallbackOutcome.primaryErrorSummary,
+        primaryLatencyMs: fallbackOutcome.primaryLatencyMs,
         status: "error",
         errorSummary: fallbackOutcome.safeErrorMessage,
       });
@@ -863,11 +896,21 @@ export function runBhaiOrchestrationStream(
             specialistHandoffs: trace.specialistHandoffs,
             primaryModel: trace.primaryModel,
             successfulModel: trace.successfulModel,
+            providerRequestId: trace.providerRequestId,
             totalLatencyMs: trace.totalLatencyMs,
             tokenUsage: trace.tokenUsage,
             estimatedCostUsd: trace.estimatedCostUsd,
             costStatus: trace.costStatus,
             fallbackTriggered: trace.fallbackTriggered,
+            ...(trace.primaryErrorCategory
+              ? { primaryErrorCategory: trace.primaryErrorCategory }
+              : {}),
+            ...(trace.primaryErrorSummary
+              ? { primaryErrorSummary: trace.primaryErrorSummary }
+              : {}),
+            ...(trace.primaryLatencyMs !== undefined
+              ? { primaryLatencyMs: trace.primaryLatencyMs }
+              : {}),
             status: trace.status,
             errorSummary: trace.errorSummary,
             createdAt: trace.createdAt.toISOString(),

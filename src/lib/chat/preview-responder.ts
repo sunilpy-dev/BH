@@ -124,7 +124,7 @@ export function buildPhase4PreviewResponse(
   const lines: string[] = [];
 
   lines.push(
-    `[Phase 4 UI Preview — grounded in ${student.name}'s MongoDB snapshot; live OpenRouter streaming activates in Phase 5]`
+    `[Phase 4 UI Preview — grounded in ${student.name}'s MongoDB snapshot; live Gemini streaming activates in Phase 5]`
   );
   lines.push("");
 
@@ -447,7 +447,7 @@ export function buildPhase4PreviewResponse(
     status: "success",
     isPreviewPlaceholder: true,
     previewNote:
-      "Phase 4 presentation preview: real OpenRouter latency, token counts, USD cost, fallback state, and MongoDB agent_traces persistence activate in Phase 5.",
+      "Phase 4 presentation preview: real Gemini latency, token counts, cost status, fallback state, and MongoDB agent_traces persistence activate in Phase 5.",
     createdAt: nowIso,
   };
 

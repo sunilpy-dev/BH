@@ -277,13 +277,15 @@ describe("Bhai Phase 5 End-to-End Frontend & Backend Integration Tests", () => {
         headers: init?.headers,
         body: init?.body,
       });
-      const prevKey = process.env.OPENROUTER_API_KEY;
-      delete process.env.OPENROUTER_API_KEY;
+      const prevKey = process.env.GEMINI_API_KEY;
+      delete process.env.GEMINI_API_KEY;
       try {
         return await handleBhaiPost(req);
       } finally {
         if (prevKey !== undefined) {
-          process.env.OPENROUTER_API_KEY = prevKey;
+          process.env.GEMINI_API_KEY = prevKey;
+        } else {
+          delete process.env.GEMINI_API_KEY;
         }
       }
     };

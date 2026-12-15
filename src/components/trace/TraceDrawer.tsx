@@ -127,7 +127,7 @@ export function TraceDrawer({ trace, onClose }: TraceDrawerProps) {
               <div className="mt-0.5 font-mono text-slate-900">
                 {trace.tokenUsage &&
                 typeof trace.tokenUsage.totalTokens === "number"
-                  ? `${trace.tokenUsage.totalTokens} total (${trace.tokenUsage.inputTokens ?? 0} in / ${trace.tokenUsage.outputTokens ?? 0} out)`
+                  ? `${trace.tokenUsage.totalTokens} total (${trace.tokenUsage.inputTokens ?? 0} in / ${trace.tokenUsage.outputTokens ?? 0} out${typeof trace.tokenUsage.reasoningTokens === "number" ? ` / ${trace.tokenUsage.reasoningTokens} reason` : ""})`
                   : "Unavailable"}
               </div>
             </div>
@@ -163,6 +163,48 @@ export function TraceDrawer({ trace, onClose }: TraceDrawerProps) {
                   {trace.successfulModel ?? "Unavailable"}
                 </span>
               </div>
+              {trace.fallbackTriggered === true &&
+                (trace.primaryErrorCategory ||
+                  trace.primaryErrorSummary ||
+                  typeof trace.primaryLatencyMs === "number") && (
+                  <div className="mt-2 rounded-md border border-amber-200 bg-amber-50/70 p-2 text-[11px] text-amber-950 space-y-0.5">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-amber-800">
+                      Primary Failure Diagnostics
+                    </div>
+                    {trace.primaryErrorCategory && (
+                      <div>
+                        Primary Failure Category:{" "}
+                        <span className="font-mono font-semibold">
+                          {trace.primaryErrorCategory}
+                        </span>
+                      </div>
+                    )}
+                    {trace.primaryErrorSummary && (
+                      <div>
+                        Primary Failure Summary:{" "}
+                        <span className="font-mono font-medium break-words">
+                          {trace.primaryErrorSummary}
+                        </span>
+                      </div>
+                    )}
+                    {typeof trace.primaryLatencyMs === "number" && (
+                      <div>
+                        Primary Attempt Latency:{" "}
+                        <span className="font-mono font-medium">
+                          {trace.primaryLatencyMs} ms
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+              {trace.providerRequestId && (
+                <div>
+                  Provider Request ID:{" "}
+                  <span className="font-mono font-medium break-all">
+                    {trace.providerRequestId}
+                  </span>
+                </div>
+              )}
               {trace.userIntent && (
                 <div>
                   User Intent:{" "}

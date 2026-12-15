@@ -4,6 +4,7 @@ import {
   AgentTraceSchema,
   identifierSchema,
   nonEmptyString,
+  ProviderErrorCategorySchema,
   SpecialistNameSchema,
   type AgentTrace,
   type SpecialistName,
@@ -134,6 +135,9 @@ export const ModelStatusEventSchema = z.object({
   modelId: nonEmptyString,
   fallbackTriggered: z.boolean(),
   message: nonEmptyString,
+  primaryErrorCategory: ProviderErrorCategorySchema.optional(),
+  primaryErrorSummary: z.string().trim().min(1).max(160).optional(),
+  primaryLatencyMs: z.number().nonnegative().optional(),
 });
 
 export type ModelStatusEvent = z.infer<typeof ModelStatusEventSchema>;

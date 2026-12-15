@@ -60,15 +60,27 @@ export interface UiTraceView {
   }>;
   primaryModel?: string;
   successfulModel?: string | null;
+  providerRequestId?: string | null;
   totalLatencyMs: number | null;
   tokenUsage?: {
     inputTokens?: number;
     outputTokens?: number;
+    reasoningTokens?: number;
     totalTokens?: number;
   } | null;
   estimatedCostUsd?: number | null;
   costStatus?: "REPORTED" | "UNAVAILABLE";
   fallbackTriggered: boolean | null;
+  primaryErrorCategory?:
+    | "RATE_LIMIT"
+    | "TIMEOUT"
+    | "PROVIDER_UNAVAILABLE"
+    | "AUTH_INVALID"
+    | "BAD_REQUEST"
+    | "CLIENT_ABORT"
+    | "UNKNOWN";
+  primaryErrorSummary?: string;
+  primaryLatencyMs?: number;
   status?: "success" | "error";
   errorSummary?: string;
   persisted?: boolean;
@@ -100,6 +112,16 @@ export interface UiModelStatus {
   modelId: string;
   fallbackTriggered: boolean;
   message: string;
+  primaryErrorCategory?:
+    | "RATE_LIMIT"
+    | "TIMEOUT"
+    | "PROVIDER_UNAVAILABLE"
+    | "AUTH_INVALID"
+    | "BAD_REQUEST"
+    | "CLIENT_ABORT"
+    | "UNKNOWN";
+  primaryErrorSummary?: string;
+  primaryLatencyMs?: number;
 }
 
 export interface UiChatMessage {

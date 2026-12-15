@@ -1,11 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import {
-  ActionCardList,
-  type ActionFeedbackState,
-} from "@/components/actions/ActionCardList";
+import { ActionCardList, type ActionFeedbackState } from "@/components/actions/ActionCardList";
 import { SpecialistHandoffBadge } from "@/components/agents/SpecialistHandoffBadge";
+import { MarkdownMessage } from "@/components/chat/MarkdownMessage";
 import { StarterPrompts } from "@/components/chat/StarterPrompts";
 import { ToolProgressPills } from "@/components/chat/ToolProgressPills";
 import type {
@@ -348,9 +346,7 @@ export function ChatPanel({
                   )}
 
                   {message.content && (
-                    <div className="whitespace-pre-wrap text-sm leading-relaxed text-slate-800">
-                      {message.content}
-                    </div>
+                    <MarkdownMessage content={message.content} />
                   )}
 
                   {message.errorMessage && (

@@ -11,6 +11,19 @@ import {
 export const SpecialistNameSchema = z.enum(["LILIC", "PLUTO", "KABIR", "UZI"]);
 export type SpecialistName = z.infer<typeof SpecialistNameSchema>;
 
+export const ProviderErrorCategorySchema = z.enum([
+  "RATE_LIMIT",
+  "TIMEOUT",
+  "PROVIDER_UNAVAILABLE",
+  "AUTH_INVALID",
+  "BAD_REQUEST",
+  "CLIENT_ABORT",
+  "UNKNOWN",
+]);
+export type ProviderErrorCategoryValue = z.infer<
+  typeof ProviderErrorCategorySchema
+>;
+
 export const SpecialistHandoffTraceSchema = z.object({
   specialist: SpecialistNameSchema,
   reason: nonEmptyString,
@@ -29,6 +42,7 @@ export const ToolCallTraceSchema = z.object({
 export const TokenUsageSchema = z.object({
   inputTokens: nonNegativeIntSchema.optional(),
   outputTokens: nonNegativeIntSchema.optional(),
+  reasoningTokens: nonNegativeIntSchema.optional(),
   totalTokens: nonNegativeIntSchema.optional(),
 });
 
@@ -43,11 +57,15 @@ const AgentTraceBaseSchema = z.object({
   specialistHandoffs: z.array(SpecialistHandoffTraceSchema).optional(),
   primaryModel: nonEmptyString.optional(),
   successfulModel: nonEmptyString.nullable().optional(),
+  providerRequestId: nonEmptyString.nullable().optional(),
   totalLatencyMs: nonNegativeNumberSchema,
   tokenUsage: TokenUsageSchema.nullable().optional(),
   estimatedCostUsd: nonNegativeNumberSchema.nullable().optional(),
   costStatus: z.enum(["REPORTED", "UNAVAILABLE"]).optional(),
   fallbackTriggered: z.boolean(),
+  primaryErrorCategory: ProviderErrorCategorySchema.optional(),
+  primaryErrorSummary: z.string().trim().min(1).max(160).optional(),
+  primaryLatencyMs: nonNegativeNumberSchema.optional(),
   status: z.enum(["success", "error"]).optional(),
   errorSummary: nonEmptyString.optional(),
   createdAt: bsonDateSchema,
